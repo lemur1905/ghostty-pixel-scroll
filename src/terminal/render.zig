@@ -1232,6 +1232,56 @@ test "cursor state out of viewport" {
     try testing.expect(state.cursor.viewport == null);
 }
 
+test "extra rows beyond viewport edges" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var t = try Terminal.init(alloc, .{
+        .cols = 10,
+        .rows = 3,
+    });
+    defer t.deinit(alloc);
+
+    var s = t.vtStream();
+    defer s.deinit();
+    // Write 6 lines so we have 3 rows of scrollback (lines A-C)
+    // and an active area of D, E, F.
+    try s.nextSlice("A\r\nB\r\nC\r\nD\r\nE\r\nF");
+
+    var state: RenderState = .empty;
+    defer state.deinit(alloc);
+
+    // At the bottom: no row below, but a row above (C).
+    try state.update(alloc, &t);
+    try testing.expect(!state.extra_below);
+    try testing.expect(state.extra_above);
+    {
+        const cells = state.row_data.items(.cells);
+        try testing.expectEqual('C', cells[state.rows + 1].get(0).raw.codepoint());
+    }
+
+    // Scroll up one row: viewport shows C, D, E. Below = F, above = B.
+    t.scrollViewport(.{ .delta = -1 });
+    try state.update(alloc, &t);
+    try testing.expect(state.extra_below);
+    try testing.expect(state.extra_above);
+    {
+        const cells = state.row_data.items(.cells);
+        try testing.expectEqual('F', cells[state.rows].get(0).raw.codepoint());
+        try testing.expectEqual('B', cells[state.rows + 1].get(0).raw.codepoint());
+    }
+
+    // Scroll to the top: viewport shows A, B, C. Below = D, no above.
+    t.scrollViewport(.top);
+    try state.update(alloc, &t);
+    try testing.expect(state.extra_below);
+    try testing.expect(!state.extra_above);
+    {
+        const cells = state.row_data.items(.cells);
+        try testing.expectEqual('D', cells[state.rows].get(0).raw.codepoint());
+    }
+}
+
 test "dirty state" {
     const testing = std.testing;
     const alloc = testing.allocator;
