@@ -1369,6 +1369,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.draw_mutex.lock();
                 defer self.draw_mutex.unlock();
 
+                // Update the sub-cell scroll translation of the grid
+                // (smooth scrolling) before rebuilding cells, since the
+                // rebuild uses it to decide whether the extra rows
+                // beyond the viewport edges need to be built.
+                self.uniforms.grid_offset_y = @floatCast(critical.scroll_offset);
+
                 // Build our GPU cells
                 self.rebuildCells(
                     critical.preedit,
@@ -1393,10 +1399,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     self.scrollbar = critical.scrollbar;
                     self.scrollbar_dirty = true;
                 }
-
-                // Update the sub-cell scroll translation of the grid
-                // (smooth scrolling).
-                self.uniforms.grid_offset_y = @floatCast(critical.scroll_offset);
 
                 // Update our background color
                 self.uniforms.bg_color = .{
@@ -2453,6 +2455,55 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     log.warn("error building row y={} err={}", .{ y, err });
                     self.cells.clear(y);
                 };
+            }
+
+            // Rebuild the extra rows beyond the viewport edges. These
+            // fill the gap that a sub-cell (smooth) scroll offset opens
+            // at the top or bottom edge. They're cheap (at most one row
+            // each) so we rebuild them every frame rather than tracking
+            // dirty state. Skipped when our cell buffer doesn't match
+            // the terminal state (a resize is in flight) since the
+            // extra slots may not line up.
+            if (self.cells.size.rows == state.rows) {
+                const offset = self.uniforms.grid_offset_y;
+                const extras: [2]struct {
+                    y: terminal.size.CellCountInt,
+                    wanted: bool,
+                    valid: bool,
+                } = .{
+                    // The row just below the viewport, visible while
+                    // the content is shifted up.
+                    .{
+                        .y = state.rows,
+                        .wanted = offset < 0,
+                        .valid = state.extra_below,
+                    },
+                    // The row just above the viewport, visible while
+                    // the content is shifted down.
+                    .{
+                        .y = state.rows + 1,
+                        .wanted = offset > 0,
+                        .valid = state.extra_above,
+                    },
+                };
+                for (extras) |extra| {
+                    self.cells.clear(extra.y);
+                    if (!extra.wanted or !extra.valid) continue;
+                    self.rebuildRow(
+                        extra.y,
+                        row_raws[extra.y],
+                        &row_cells[extra.y],
+                        // No preedit on the extra rows; the cursor is
+                        // always within the viewport.
+                        null,
+                        row_selection[extra.y],
+                        &row_highlights[extra.y],
+                        links,
+                    ) catch |err| {
+                        log.warn("error building extra row y={} err={}", .{ extra.y, err });
+                        self.cells.clear(extra.y);
+                    };
+                }
             }
 
             // Setup our cursor rendering information.

@@ -86,6 +86,16 @@ pub const RenderState = struct {
     /// values for comparison.
     viewport_pin: ?PageList.Pin = null,
 
+    /// Whether the extra rows beyond the viewport edges are valid.
+    /// `row_data` always has `rows + 2` entries: index `rows` is the
+    /// row just below the viewport and `rows + 1` the row just above.
+    /// Renderers use these to fill the sub-cell gap at the viewport
+    /// edges during smooth (pixel) scrolling. Invalid entries (the
+    /// viewport is at that edge) have undefined pin/raw data and an
+    /// empty cell list.
+    extra_below: bool = false,
+    extra_above: bool = false,
+
     /// The cached selection so we can avoid expensive selection calculations
     /// if possible.
     selection_cache: ?SelectionCache = null,
@@ -338,22 +348,24 @@ pub const RenderState = struct {
             }
         }
 
-        // Ensure our row length is exactly our height, freeing or allocating
-        // data as necessary. In most cases we'll have a perfectly matching
-        // size.
-        if (self.row_data.len != self.rows) {
+        // Ensure our row length is exactly our height plus the two
+        // extra rows beyond the viewport edges, freeing or allocating
+        // data as necessary. In most cases we'll have a perfectly
+        // matching size.
+        const row_data_len = self.rows + 2;
+        if (self.row_data.len != row_data_len) {
             @branchHint(.unlikely);
 
-            if (self.row_data.len < self.rows) {
+            if (self.row_data.len < row_data_len) {
                 // Resize our rows to the desired length, marking any added
                 // values undefined.
                 const old_len = self.row_data.len;
-                try self.row_data.resize(alloc, self.rows);
+                try self.row_data.resize(alloc, row_data_len);
 
                 // Initialize all our values. Its faster to use slice() + set()
                 // because appendAssumeCapacity does this multiple times.
                 var row_data = self.row_data.slice();
-                for (old_len..self.rows) |y| {
+                for (old_len..row_data_len) |y| {
                     row_data.set(y, .{
                         .arena = .{},
                         .pin = undefined,
@@ -367,14 +379,14 @@ pub const RenderState = struct {
             } else {
                 const row_data = self.row_data.slice();
                 for (
-                    row_data.items(.arena)[self.rows..],
-                    row_data.items(.cells)[self.rows..],
+                    row_data.items(.arena)[row_data_len..],
+                    row_data.items(.cells)[row_data_len..],
                 ) |state, *cell| {
                     var arena: ArenaAllocator = state.promote(alloc);
                     arena.deinit();
                     cell.deinit(alloc);
                 }
-                self.row_data.shrinkRetainingCapacity(self.rows);
+                self.row_data.shrinkRetainingCapacity(row_data_len);
             }
         }
 
@@ -552,6 +564,22 @@ pub const RenderState = struct {
         }
         assert(y == self.rows);
 
+        // Build the extra rows beyond the viewport edges. Index `rows`
+        // is the row just below the viewport and `rows + 1` the row
+        // just above. These don't consume page/row dirty state and
+        // don't contribute to our own dirty state; they're cheap (at
+        // most two rows) so we rebuild them on every update.
+        self.extra_below = try self.updateExtraRow(
+            alloc,
+            self.rows,
+            viewport_pin.down(self.rows),
+        );
+        self.extra_above = try self.updateExtraRow(
+            alloc,
+            self.rows + 1,
+            viewport_pin.up(1),
+        );
+
         // If our screen has a selection, then mark the rows with the
         // selection. We do this outside of the loop above because its unlikely
         // a selection exists and because the way our selections are structured
@@ -607,7 +635,13 @@ pub const RenderState = struct {
             for (
                 row_pins,
                 row_sels,
-            ) |pin, *sel_bounds| {
+                0..,
+            ) |pin, *sel_bounds, sel_y| {
+                // Skip the extra rows beyond the viewport when they
+                // are invalid (their pins are undefined).
+                if (sel_y == self.rows and !self.extra_below) continue;
+                if (sel_y == self.rows + 1 and !self.extra_above) continue;
+
                 const p = s.pages.pointFromPin(.screen, pin).?.screen;
                 const row_sel = sel.containedRowCached(
                     s,
@@ -647,6 +681,93 @@ pub const RenderState = struct {
         s.dirty = .{};
     }
 
+    /// Update an extra row beyond the viewport edges (see extra_below/
+    /// extra_above) at the given row_data index from the given pin.
+    /// Returns false (leaving the row cleared) if the pin doesn't
+    /// exist, i.e. the viewport is at that edge of the screen.
+    ///
+    /// This mirrors the cell copying in `update` but does not touch
+    /// page/row dirty state and never contributes to the render state
+    /// dirty value.
+    fn updateExtraRow(
+        self: *RenderState,
+        alloc: Allocator,
+        index: usize,
+        pin_: ?PageList.Pin,
+    ) Allocator.Error!bool {
+        const row_data = self.row_data.slice();
+
+        // Promote our arena. State is copied by value so we need to
+        // restore it on all exit paths so we don't leak memory.
+        var arena = row_data.items(.arena)[index].promote(alloc);
+        defer row_data.items(.arena)[index] = arena.state;
+
+        // Always reset the row state; we rebuild from scratch.
+        const cells: *std.MultiArrayList(Cell) = &row_data.items(.cells)[index];
+        if (cells.len > 0) {
+            _ = arena.reset(.retain_capacity);
+            cells.clearRetainingCapacity();
+        }
+        row_data.items(.selection)[index] = null;
+        row_data.items(.highlights)[index] = .empty;
+        row_data.items(.dirty)[index] = true;
+
+        const row_pin = pin_ orelse return false;
+        row_data.items(.pin)[index] = row_pin;
+
+        const p: *page.Page = &row_pin.node.data;
+        const page_rac = row_pin.rowAndCell();
+        const page_cells: []const page.Cell = p.getCells(page_rac.row);
+        assert(page_cells.len == self.cols);
+        row_data.items(.raw)[index] = page_rac.row.*;
+
+        try cells.resize(alloc, self.cols);
+        const cells_slice = cells.slice();
+        fastmem.copy(
+            page.Cell,
+            cells_slice.items(.raw),
+            page_cells,
+        );
+        if (!page_rac.row.managedMemory()) return true;
+
+        const arena_alloc = arena.allocator();
+        const cells_grapheme = cells_slice.items(.grapheme);
+        const cells_style = cells_slice.items(.style);
+        for (page_cells, 0..) |*page_cell, x| {
+            if (page_cell.style_id > 0) cells_style[x] = p.styles.get(
+                p.memory,
+                page_cell.style_id,
+            ).*;
+
+            switch (page_cell.content_tag) {
+                .codepoint => {},
+
+                .codepoint_grapheme => {
+                    cells_grapheme[x] = try arena_alloc.dupe(
+                        u21,
+                        p.lookupGrapheme(page_cell) orelse &.{},
+                    );
+                },
+
+                .bg_color_rgb => {
+                    cells_style[x] = .{ .bg_color = .{ .rgb = .{
+                        .r = page_cell.content.color_rgb.r,
+                        .g = page_cell.content.color_rgb.g,
+                        .b = page_cell.content.color_rgb.b,
+                    } } };
+                },
+
+                .bg_color_palette => {
+                    cells_style[x] = .{ .bg_color = .{
+                        .palette = page_cell.content.color_palette,
+                    } };
+                },
+            }
+        }
+
+        return true;
+    }
+
     /// Update the highlights in the render state from the given flattened
     /// highlights. Because this uses flattened highlights, it does not require
     /// reading from the terminal state so it should be done outside of
@@ -673,11 +794,14 @@ pub const RenderState = struct {
         // the dirty state.
         var any_dirty: bool = false;
 
+        // Note: bounded to the viewport rows; the extra rows beyond the
+        // viewport edges (see extra_below/extra_above) have undefined
+        // pins when invalid and don't render highlights.
         const row_data = self.row_data.slice();
-        const row_arenas = row_data.items(.arena);
-        const row_dirties = row_data.items(.dirty);
-        const row_pins = row_data.items(.pin);
-        const row_highlights_slice = row_data.items(.highlights);
+        const row_arenas = row_data.items(.arena)[0..self.rows];
+        const row_dirties = row_data.items(.dirty)[0..self.rows];
+        const row_pins = row_data.items(.pin)[0..self.rows];
+        const row_highlights_slice = row_data.items(.highlights)[0..self.rows];
         for (
             row_arenas,
             row_pins,
@@ -750,9 +874,11 @@ pub const RenderState = struct {
             map: *StringMap,
         },
     ) (Allocator.Error || std.Io.Writer.Error)!void {
+        // Note: bounded to the viewport rows, excluding the extra rows
+        // beyond the viewport edges.
         const row_slice = self.row_data.slice();
-        const row_rows = row_slice.items(.raw);
-        const row_cells = row_slice.items(.cells);
+        const row_rows = row_slice.items(.raw)[0..self.rows];
+        const row_cells = row_slice.items(.cells)[0..self.rows];
 
         for (
             0..,
@@ -812,9 +938,11 @@ pub const RenderState = struct {
         var result: CellSet = .empty;
         errdefer result.deinit(alloc);
 
+        // Note: bounded to the viewport rows, excluding the extra rows
+        // beyond the viewport edges (whose pins may be undefined).
         const row_slice = self.row_data.slice();
-        const row_pins = row_slice.items(.pin);
-        const row_cells = row_slice.items(.cells);
+        const row_pins = row_slice.items(.pin)[0..self.rows];
+        const row_cells = row_slice.items(.cells)[0..self.rows];
 
         // Our viewport point is sent in by the caller and can't be trusted.
         // If it is outside the valid area then just return empty because
@@ -914,9 +1042,10 @@ test "basic text" {
     defer state.deinit(alloc);
     try state.update(alloc, &t);
 
-    // Verify we have the right number of rows
+    // Verify we have the right number of rows (+2 extra rows beyond
+    // the viewport edges for sub-cell scrolling)
     const row_data = state.row_data.slice();
-    try testing.expectEqual(3, row_data.len);
+    try testing.expectEqual(5, row_data.len);
 
     // All rows should have cols cells
     const cells = row_data.items(.cells);
@@ -952,9 +1081,10 @@ test "styled text" {
     defer state.deinit(alloc);
     try state.update(alloc, &t);
 
-    // Verify we have the right number of rows
+    // Verify we have the right number of rows (+2 extra rows beyond
+    // the viewport edges for sub-cell scrolling)
     const row_data = state.row_data.slice();
-    try testing.expectEqual(3, row_data.len);
+    try testing.expectEqual(5, row_data.len);
 
     // All rows should have cols cells
     const cells = row_data.items(.cells);
@@ -997,9 +1127,10 @@ test "grapheme" {
     defer state.deinit(alloc);
     try state.update(alloc, &t);
 
-    // Verify we have the right number of rows
+    // Verify we have the right number of rows (+2 extra rows beyond
+    // the viewport edges for sub-cell scrolling)
     const row_data = state.row_data.slice();
-    try testing.expectEqual(3, row_data.len);
+    try testing.expectEqual(5, row_data.len);
 
     // All rows should have cols cells
     const cells = row_data.items(.cells);
@@ -1129,12 +1260,14 @@ test "dirty state" {
         @memset(dirty, false);
     }
 
-    // Second update with no changes - no dirty rows
+    // Second update with no changes - no dirty rows. Note: bounded to
+    // the viewport rows; the extra rows beyond the viewport edges are
+    // rebuilt (and marked dirty) on every update.
     try state.update(alloc, &t);
     try testing.expectEqual(.false, state.dirty);
     {
         const row_data = state.row_data.slice();
-        const dirty = row_data.items(.dirty);
+        const dirty = row_data.items(.dirty)[0..state.rows];
         for (dirty) |d| try testing.expect(!d);
     }
 

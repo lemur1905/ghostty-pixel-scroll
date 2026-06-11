@@ -38,6 +38,12 @@ pub const Key = enum {
 /// each frame.
 ///
 /// Must be initialized by resizing before calling any operations.
+///
+/// In addition to `size.rows` viewport rows, the contents always
+/// include two extra rows at indices `size.rows` and `size.rows + 1`:
+/// the rows just below and just above the viewport, respectively.
+/// These are rendered only while a sub-cell (smooth) scroll offset is
+/// active, to fill the gap the offset opens at a viewport edge.
 pub const Contents = struct {
     size: renderer.GridSize = .{ .rows = 0, .columns = 0 },
 
@@ -86,7 +92,9 @@ pub const Contents = struct {
     ) Allocator.Error!void {
         self.size = size;
 
-        const cell_count = @as(usize, size.columns) * @as(usize, size.rows);
+        // +2 for the extra rows beyond the viewport edges (sub-cell
+        // scrolling), at row indices size.rows and size.rows + 1.
+        const cell_count = @as(usize, size.columns) * (@as(usize, size.rows) + 2);
 
         const bg_cells = try alloc.alloc(shaderpkg.CellBg, cell_count);
         errdefer alloc.free(bg_cells);
@@ -102,12 +110,14 @@ pub const Contents = struct {
         // form a single grapheme, and multi-substitutions in fonts, the number
         // of glyphs in a row is theoretically unlimited.
         //
-        // We have size.rows + 2 lists because indexes 0 and size.rows - 1 are
+        // We have size.rows + 4 lists: indexes 0 and size.rows + 3 are
         // used for special lists containing the cursor cell which need to
-        // be first and last in the buffer, respectively.
+        // be first and last in the buffer, respectively; the rows
+        // (including the two extra rows beyond the viewport edges) sit
+        // in between.
         var fg_rows: ArrayListCollection(shaderpkg.CellText) = try .init(
             alloc,
-            size.rows + 2,
+            size.rows + 4,
             size.columns * 3,
         );
         errdefer fg_rows.deinit(alloc);
@@ -118,8 +128,8 @@ pub const Contents = struct {
         // waste the memory.
         fg_rows.lists[0].deinit(alloc);
         fg_rows.lists[0] = try .initCapacity(alloc, 1);
-        fg_rows.lists[size.rows + 1].deinit(alloc);
-        fg_rows.lists[size.rows + 1] = try .initCapacity(alloc, 1);
+        fg_rows.lists[size.rows + 3].deinit(alloc);
+        fg_rows.lists[size.rows + 3] = try .initCapacity(alloc, 1);
 
         // Perform the swap, no going back from here.
         errdefer comptime unreachable;
@@ -143,7 +153,7 @@ pub const Contents = struct {
     ) void {
         if (self.size.rows == 0) return;
         self.fg_rows.lists[0].clearRetainingCapacity();
-        self.fg_rows.lists[self.size.rows + 1].clearRetainingCapacity();
+        self.fg_rows.lists[self.size.rows + 3].clearRetainingCapacity();
 
         const cell = v orelse return;
         const style = cursor_style orelse return;
@@ -152,7 +162,7 @@ pub const Contents = struct {
             // Block cursors should be drawn first
             .block => self.fg_rows.lists[0].appendAssumeCapacity(cell),
             // Other cursor styles should be drawn last
-            .block_hollow, .bar, .underline, .lock => self.fg_rows.lists[self.size.rows + 1].appendAssumeCapacity(cell),
+            .block_hollow, .bar, .underline, .lock => self.fg_rows.lists[self.size.rows + 3].appendAssumeCapacity(cell),
         }
     }
 
@@ -162,8 +172,8 @@ pub const Contents = struct {
         if (self.fg_rows.lists[0].items.len > 0) {
             return self.fg_rows.lists[0].items[0];
         }
-        if (self.fg_rows.lists[self.size.rows + 1].items.len > 0) {
-            return self.fg_rows.lists[self.size.rows + 1].items[0];
+        if (self.fg_rows.lists[self.size.rows + 3].items.len > 0) {
+            return self.fg_rows.lists[self.size.rows + 3].items[0];
         }
         return null;
     }
@@ -189,7 +199,8 @@ pub const Contents = struct {
     ) Allocator.Error!void {
         const y = cell.grid_pos[1];
 
-        assert(y < self.size.rows);
+        // +2 for the extra rows beyond the viewport edges.
+        assert(y < self.size.rows + 2);
 
         switch (key) {
             .bg => comptime unreachable,
@@ -207,7 +218,8 @@ pub const Contents = struct {
 
     /// Clear all of the cell contents for a given row.
     pub fn clear(self: *Contents, y: terminal.size.CellCountInt) void {
-        assert(y < self.size.rows);
+        // +2 for the extra rows beyond the viewport edges.
+        assert(y < self.size.rows + 2);
 
         @memset(self.bg_cells[@as(usize, y) * self.size.columns ..][0..self.size.columns], .{ 0, 0, 0, 0 });
 
@@ -409,9 +421,10 @@ test Contents {
     try testing.expectEqual(0, c.fg_rows.lists[0].items.len);
     try testing.expect(c.getCursorGlyph() == null);
 
-    // Add a hollow cursor.
+    // Add a hollow cursor. The cursor-over list is at rows + 3 because
+    // of the two extra rows beyond the viewport edges.
     c.setCursor(cursor_cell, .block_hollow);
-    try testing.expectEqual(cursor_cell, c.fg_rows.lists[rows + 1].items[0]);
+    try testing.expectEqual(cursor_cell, c.fg_rows.lists[rows + 3].items[0]);
     try testing.expectEqual(cursor_cell, c.getCursorGlyph().?);
 }
 

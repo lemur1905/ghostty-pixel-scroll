@@ -159,9 +159,11 @@ fn highlightHyperlinks(
     const border_color = Color.hyperlink.rectBorder();
     const fill_color = Color.hyperlink.rectFill();
 
+    // Bounded to the viewport rows, excluding the extra rows beyond
+    // the viewport edges (whose raw data may be undefined).
     const row_slice = state.row_data.slice();
-    const row_raw = row_slice.items(.raw);
-    const row_cells = row_slice.items(.cells);
+    const row_raw = row_slice.items(.raw)[0..state.rows];
+    const row_cells = row_slice.items(.cells)[0..state.rows];
     for (row_raw, row_cells, 0..) |row, cells, y| {
         if (!row.hyperlink) continue;
 
@@ -203,9 +205,11 @@ fn highlightSemanticPrompts(
     alloc: Allocator,
     state: *const terminal.RenderState,
 ) void {
+    // Bounded to the viewport rows, excluding the extra rows beyond
+    // the viewport edges (whose raw data may be undefined).
     const row_slice = state.row_data.slice();
-    const row_raw = row_slice.items(.raw);
-    const row_cells = row_slice.items(.cells);
+    const row_raw = row_slice.items(.raw)[0..state.rows];
+    const row_cells = row_slice.items(.cells)[0..state.rows];
 
     // Highlight the row-level semantic prompt bars. The prompts are easy
     // because they're part of the row metadata.
