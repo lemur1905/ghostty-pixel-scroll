@@ -87,13 +87,17 @@ pub const RenderState = struct {
     viewport_pin: ?PageList.Pin = null,
 
     /// Whether the extra rows beyond the viewport edges are valid.
-    /// `row_data` always has `rows + 2` entries: index `rows` is the
-    /// row just below the viewport and `rows + 1` the row just above.
-    /// Renderers use these to fill the sub-cell gap at the viewport
-    /// edges during smooth (pixel) scrolling. Invalid entries (the
-    /// viewport is at that edge) have undefined pin/raw data and an
-    /// empty cell list.
+    /// `row_data` always has `rows + 3` entries: index `rows` is the
+    /// row just below the viewport, `rows + 1` the second row below,
+    /// and `rows + 2` the row just above. Renderers use these to fill
+    /// the sub-cell gap at the viewport edges during smooth (pixel)
+    /// scrolling, plus the blank slack at the bottom of the window
+    /// (which together with the scroll gap can span up to two rows —
+    /// hence two below rows but only one above). Invalid entries (the
+    /// screen ends before that row) have undefined pin/raw data and
+    /// an empty cell list.
     extra_below: bool = false,
+    extra_below2: bool = false,
     extra_above: bool = false,
 
     /// The cached selection so we can avoid expensive selection calculations
@@ -348,11 +352,11 @@ pub const RenderState = struct {
             }
         }
 
-        // Ensure our row length is exactly our height plus the two
+        // Ensure our row length is exactly our height plus the three
         // extra rows beyond the viewport edges, freeing or allocating
         // data as necessary. In most cases we'll have a perfectly
         // matching size.
-        const row_data_len = self.rows + 2;
+        const row_data_len = self.rows + 3;
         if (self.row_data.len != row_data_len) {
             @branchHint(.unlikely);
 
@@ -565,18 +569,24 @@ pub const RenderState = struct {
         assert(y == self.rows);
 
         // Build the extra rows beyond the viewport edges. Index `rows`
-        // is the row just below the viewport and `rows + 1` the row
-        // just above. These don't consume page/row dirty state and
-        // don't contribute to our own dirty state; they're cheap (at
-        // most two rows) so we rebuild them on every update.
+        // is the row just below the viewport, `rows + 1` the second
+        // row below, and `rows + 2` the row just above. These don't
+        // consume page/row dirty state and don't contribute to our own
+        // dirty state; they're cheap (at most three rows) so we rebuild
+        // them on every update.
         self.extra_below = try self.updateExtraRow(
             alloc,
             self.rows,
             viewport_pin.down(self.rows),
         );
-        self.extra_above = try self.updateExtraRow(
+        self.extra_below2 = try self.updateExtraRow(
             alloc,
             self.rows + 1,
+            viewport_pin.down(self.rows + 1),
+        );
+        self.extra_above = try self.updateExtraRow(
+            alloc,
+            self.rows + 2,
             viewport_pin.up(1),
         );
 
@@ -640,7 +650,8 @@ pub const RenderState = struct {
                 // Skip the extra rows beyond the viewport when they
                 // are invalid (their pins are undefined).
                 if (sel_y == self.rows and !self.extra_below) continue;
-                if (sel_y == self.rows + 1 and !self.extra_above) continue;
+                if (sel_y == self.rows + 1 and !self.extra_below2) continue;
+                if (sel_y == self.rows + 2 and !self.extra_above) continue;
 
                 const p = s.pages.pointFromPin(.screen, pin).?.screen;
                 const row_sel = sel.containedRowCached(
@@ -1042,10 +1053,10 @@ test "basic text" {
     defer state.deinit(alloc);
     try state.update(alloc, &t);
 
-    // Verify we have the right number of rows (+2 extra rows beyond
+    // Verify we have the right number of rows (+3 extra rows beyond
     // the viewport edges for sub-cell scrolling)
     const row_data = state.row_data.slice();
-    try testing.expectEqual(5, row_data.len);
+    try testing.expectEqual(6, row_data.len);
 
     // All rows should have cols cells
     const cells = row_data.items(.cells);
@@ -1081,10 +1092,10 @@ test "styled text" {
     defer state.deinit(alloc);
     try state.update(alloc, &t);
 
-    // Verify we have the right number of rows (+2 extra rows beyond
+    // Verify we have the right number of rows (+3 extra rows beyond
     // the viewport edges for sub-cell scrolling)
     const row_data = state.row_data.slice();
-    try testing.expectEqual(5, row_data.len);
+    try testing.expectEqual(6, row_data.len);
 
     // All rows should have cols cells
     const cells = row_data.items(.cells);
@@ -1127,10 +1138,10 @@ test "grapheme" {
     defer state.deinit(alloc);
     try state.update(alloc, &t);
 
-    // Verify we have the right number of rows (+2 extra rows beyond
+    // Verify we have the right number of rows (+3 extra rows beyond
     // the viewport edges for sub-cell scrolling)
     const row_data = state.row_data.slice();
-    try testing.expectEqual(5, row_data.len);
+    try testing.expectEqual(6, row_data.len);
 
     // All rows should have cols cells
     const cells = row_data.items(.cells);
@@ -1251,34 +1262,40 @@ test "extra rows beyond viewport edges" {
     var state: RenderState = .empty;
     defer state.deinit(alloc);
 
-    // At the bottom: no row below, but a row above (C).
+    // At the bottom: no rows below, but a row above (C).
     try state.update(alloc, &t);
     try testing.expect(!state.extra_below);
+    try testing.expect(!state.extra_below2);
     try testing.expect(state.extra_above);
     {
         const cells = state.row_data.items(.cells);
-        try testing.expectEqual('C', cells[state.rows + 1].get(0).raw.codepoint());
+        try testing.expectEqual('C', cells[state.rows + 2].get(0).raw.codepoint());
     }
 
-    // Scroll up one row: viewport shows C, D, E. Below = F, above = B.
+    // Scroll up one row: viewport shows C, D, E. Below = F (last row,
+    // so no second below row), above = B.
     t.scrollViewport(.{ .delta = -1 });
     try state.update(alloc, &t);
     try testing.expect(state.extra_below);
+    try testing.expect(!state.extra_below2);
     try testing.expect(state.extra_above);
     {
         const cells = state.row_data.items(.cells);
         try testing.expectEqual('F', cells[state.rows].get(0).raw.codepoint());
-        try testing.expectEqual('B', cells[state.rows + 1].get(0).raw.codepoint());
+        try testing.expectEqual('B', cells[state.rows + 2].get(0).raw.codepoint());
     }
 
-    // Scroll to the top: viewport shows A, B, C. Below = D, no above.
+    // Scroll to the top: viewport shows A, B, C. Below = D and E,
+    // no above.
     t.scrollViewport(.top);
     try state.update(alloc, &t);
     try testing.expect(state.extra_below);
+    try testing.expect(state.extra_below2);
     try testing.expect(!state.extra_above);
     {
         const cells = state.row_data.items(.cells);
         try testing.expectEqual('D', cells[state.rows].get(0).raw.codepoint());
+        try testing.expectEqual('E', cells[state.rows + 1].get(0).raw.codepoint());
     }
 }
 
