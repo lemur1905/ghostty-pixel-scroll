@@ -1,203 +1,125 @@
-<!-- LOGO -->
-<h1>
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/fe853809-ba8b-400b-83ab-a9a0da25be8a" alt="Logo" width="128">
-  <br>Ghostty
-</h1>
-  <p align="center">
-    Fast, native, feature-rich terminal emulator pushing modern features.
-    <br />
-    <a href="#about">About</a>
-    ·
-    <a href="https://ghostty.org/download">Download</a>
-    ·
-    <a href="https://ghostty.org/docs">Documentation</a>
-    ·
-    <a href="CONTRIBUTING.md">Contributing</a>
-    ·
-    <a href="HACKING.md">Developing</a>
-  </p>
-</p>
+# Ghostty — smooth pixel scrolling (personal fork)
 
-## About
+A personal fork of [Ghostty](https://ghostty.org) that adds **continuous,
+sub-cell trackpad scrolling** on macOS. Mainline Ghostty scrolls the scrollback
+one whole row at a time; this fork keeps the fractional part of each trackpad
+delta so scrollback glides between lines the way native macOS apps do, then
+comes to rest wherever you stop — no snap back to a row boundary.
 
-Ghostty is a terminal emulator that differentiates itself by being
-fast, feature-rich, and native. While there are many excellent terminal
-emulators available, they all force you to choose between speed,
-features, or native UIs. Ghostty provides all three.
+It also adds **Option-click to move the cursor** in the prompt, without needing
+shell integration.
 
-In all categories, I am not trying to claim that Ghostty is the
-best (i.e. the fastest, most feature-rich, or most native). But
-Ghostty is competitive in all three categories and Ghostty
-doesn't make you choose between them.
+Built on Ghostty **v1.3.1**. This is an unofficial personal fork and is not
+affiliated with the Ghostty project.
 
-Ghostty also intends to push the boundaries of what is possible with a
-terminal emulator by exposing modern, opt-in features that enable CLI tool
-developers to build more feature rich, interactive applications.
+> **The fork is the [`pixel-scroll`](../../tree/pixel-scroll) branch.**
+> See exactly what it changes — a focused ~640-line patch across 15 files — in
+> the [**full diff against v1.3.1**](../../compare/v1.3.1...pixel-scroll).
 
-While aiming for this ambitious goal, our first step is to make Ghostty
-one of the best fully standards compliant terminal emulator, remaining
-compatible with all existing shells and software while supporting all of
-the latest terminal innovations in the ecosystem. You can use Ghostty
-as a drop-in replacement for your existing terminal emulator.
+## What it does
 
-For more details, see [About Ghostty](https://ghostty.org/docs/about).
+- **Smooth scrollback.** Trackpad scrolling moves the viewport by sub-cell
+  amounts and rests between lines instead of jumping row to row.
+- **Clean edges.** Partial rows render at the top and bottom of the viewport
+  while you're parked between lines, so there's no blank sliver or missing line
+  at the window edge.
+- **Accurate selection.** Mouse hit-testing accounts for the sub-cell offset, so
+  clicks and text selections land on the row you actually see.
+- **Stays out of the way.** Pixel scrolling disables itself where line-stepping
+  is correct: mouse-reporting/alternate-screen apps (vim, less, htop, an editor
+  in Claude Code) and at the top/bottom of the scrollback are unaffected.
+- **Option-click cursor positioning** in the prompt, no shell integration
+  required.
 
-## Download
+## How it works
 
-See the [download page](https://ghostty.org/download) on the Ghostty website.
+macOS trackpad events already carry precise pixel deltas; stock Ghostty
+accumulates them into whole-cell steps and discards the remainder. The patch
+keeps that remainder as a viewport offset and threads it through the renderer:
 
-## Documentation
+- `scrollCallback` (`src/Surface.zig`) preserves the sub-cell remainder and
+  mirrors it into renderer state under the mutex.
+- The renderer **gates** the offset every frame (`State.scrollOffset`): it's
+  forced to zero in mouse-reporting apps, on the alternate screen, and at the
+  scrollback edges. The gated value drives a new `grid_offset_y` uniform.
+- The **Metal and OpenGL shaders** translate cell text, cell backgrounds, and
+  images vertically by that offset.
+- To avoid a gap at the window edges, the renderer builds a few extra rows
+  beyond the viewport (`src/terminal/render.zig`, `src/renderer/cell.zig`) and
+  the shaders admit them via a `grid_extra_rows` bitmask. The bottom needs two
+  extra rows (it has to cover the window's slack band *plus* the scroll gap);
+  the top needs one.
+- `posToViewport` subtracts the applied offset so selection math matches what's
+  on screen.
 
-See the [documentation](https://ghostty.org/docs) on the Ghostty website.
+The full design notes and per-file map live in
+[`REBASING.md`](REBASING.md).
 
-## Contributing and Developing
+## Building (macOS, Apple Silicon)
 
-If you have any ideas, issues, etc. regarding Ghostty, or would like to
-contribute to Ghostty through pull requests, please check out our
-["Contributing to Ghostty"](CONTRIBUTING.md) document. Those who would like
-to get involved with Ghostty's development as well should also read the
-["Developing Ghostty"](HACKING.md) document for more technical details.
+This fork builds with Ghostty's normal toolchain, plus two workarounds for
+recent Xcode SDK breakage (discovered on Xcode 26.5 / macOS 26):
 
-## Roadmap and Status
+**Requirements**
 
-The high-level ambitious plan for the project, in order:
+- Full **Xcode 26+** selected (`xcode-select -p` should point into Xcode, not
+  just the Command Line Tools).
+- **Homebrew `zig@0.15`** — *not* the ziglang.org tarball. Xcode 26.4+ SDKs drop
+  `arm64-macos` from the `libSystem.tbd` umbrella, which makes the stock Zig
+  0.15 linker resolve zero libc symbols
+  ([ghostty#11991](https://github.com/ghostty-org/ghostty/issues/11991),
+  [ziglang#31658](https://codeberg.org/ziglang/zig/issues/31658)). Homebrew
+  backported the Zig 0.16 fix into its 0.15 bottle.
+- **Homebrew `llvm@20`** — provides `llvm-libtool-darwin`. Xcode 26.5's `libtool`
+  drops Zig-built archive members that aren't 8-byte aligned, causing spurious
+  "undefined symbol" link failures. [`tools/bin/libtool`](tools/bin/libtool)
+  shims around it; keep `tools/bin` first in `PATH`.
+- The **Metal Toolchain**: `xcodebuild -downloadComponent MetalToolchain`
+  (one-time).
 
-|  #  | Step                                                      | Status |
-| :-: | --------------------------------------------------------- | :----: |
-|  1  | Standards-compliant terminal emulation                    |   ✅   |
-|  2  | Competitive performance                                   |   ✅   |
-|  3  | Basic customizability -- fonts, bg colors, etc.           |   ✅   |
-|  4  | Richer windowing features -- multi-window, tabbing, panes |   ✅   |
-|  5  | Native Platform Experiences (i.e. Mac Preference Panel)   |   ⚠️   |
-|  6  | Cross-platform `libghostty` for Embeddable Terminals      |   ⚠️   |
-|  7  | Windows Terminals (including PowerShell, Cmd, WSL)        |   ❌   |
-|  N  | Fancy features (to be expanded upon later)                |   ❌   |
+```sh
+brew install zig@0.15 llvm@20
 
-Additional details for each step in the big roadmap below:
+PATH="$PWD/tools/bin:/opt/homebrew/opt/zig@0.15/bin:$PATH" \
+  zig build -Doptimize=ReleaseFast -Dsentry=false -Dxcframework-target=native
 
-#### Standards-Compliant Terminal Emulation
-
-Ghostty implements enough control sequences to be used by hundreds of
-testers daily for over the past year. Further, we've done a
-[comprehensive xterm audit](https://github.com/ghostty-org/ghostty/issues/632)
-comparing Ghostty's behavior to xterm and building a set of conformance
-test cases.
-
-We believe Ghostty is one of the most compliant terminal emulators available.
-
-Terminal behavior is partially a de jure standard
-(i.e. [ECMA-48](https://ecma-international.org/publications-and-standards/standards/ecma-48/))
-but mostly a de facto standard as defined by popular terminal emulators
-worldwide. Ghostty takes the approach that our behavior is defined by
-(1) standards, if available, (2) xterm, if the feature exists, (3)
-other popular terminals, in that order. This defines what the Ghostty project
-views as a "standard."
-
-#### Competitive Performance
-
-We need better benchmarks to continuously verify this, but Ghostty is
-generally in the same performance category as the other highest performing
-terminal emulators.
-
-For rendering, we have a multi-renderer architecture that uses OpenGL on
-Linux and Metal on macOS. As far as I'm aware, we're the only terminal
-emulator other than iTerm that uses Metal directly. And we're the only
-terminal emulator that has a Metal renderer that supports ligatures (iTerm
-uses a CPU renderer if ligatures are enabled). We can maintain around 60fps
-under heavy load and much more generally -- though the terminal is
-usually rendering much lower due to little screen changes.
-
-For IO, we have a dedicated IO thread that maintains very little jitter
-under heavy IO load (i.e. `cat <big file>.txt`). On benchmarks for IO,
-we're usually within a small margin of other fast terminal emulators.
-For example, reading a dump of plain text is 4x faster compared to iTerm and
-Kitty, and 2x faster than Terminal.app. Alacritty is very fast but we're still
-around the same speed (give or take) and our app experience is much more
-feature rich.
-
-> [!NOTE]
-> Despite being _very fast_, there is a lot of room for improvement here.
-
-#### Richer Windowing Features
-
-The Mac and Linux (build with GTK) apps support multi-window, tabbing, and
-splits.
-
-#### Native Platform Experiences
-
-Ghostty is a cross-platform terminal emulator but we don't aim for a
-least-common-denominator experience. There is a large, shared core written
-in Zig but we do a lot of platform-native things:
-
-- The macOS app is a true SwiftUI-based application with all the things you
-  would expect such as real windowing, menu bars, a settings GUI, etc.
-- macOS uses a true Metal renderer with CoreText for font discovery.
-- The Linux app is built with GTK.
-
-There are more improvements to be made. The macOS settings window is still
-a work-in-progress. Similar improvements will follow with Linux.
-
-#### Cross-platform `libghostty` for Embeddable Terminals
-
-In addition to being a standalone terminal emulator, Ghostty is a
-C-compatible library for embedding a fast, feature-rich terminal emulator
-in any 3rd party project. This library is called `libghostty`.
-
-Due to the scope of this project, we're breaking libghostty down into
-separate actually libraries, starting with `libghostty-vt`. The goal of
-this project is to focus on parsing terminal sequences and maintaining
-terminal state. This is covered in more detail in this
-[blog post](https://mitchellh.com/writing/libghostty-is-coming).
-
-`libghostty-vt` is already available and usable today for Zig and C and
-is compatible for macOS, Linux, Windows, and WebAssembly. At the time of
-writing this, the API isn't stable yet and we haven't tagged an official
-release, but the core logic is well proven (since Ghostty uses it) and
-we're working hard on it now.
-
-The ultimate goal is not hypothetical! The macOS app is a `libghostty` consumer.
-The macOS app is a native Swift app developed in Xcode and `main()` is
-within Swift. The Swift app links to `libghostty` and uses the C API to
-render terminals.
-
-## Crash Reports
-
-Ghostty has a built-in crash reporter that will generate and save crash
-reports to disk. The crash reports are saved to the `$XDG_STATE_HOME/ghostty/crash`
-directory. If `$XDG_STATE_HOME` is not set, the default is `~/.local/state`.
-**Crash reports are _not_ automatically sent anywhere off your machine.**
-
-Crash reports are only generated the next time Ghostty is started after a
-crash. If Ghostty crashes and you want to generate a crash report, you must
-restart Ghostty at least once. You should see a message in the log that a
-crash report was generated.
-
-> [!NOTE]
->
-> Use the `ghostty +crash-report` CLI command to get a list of available crash
-> reports. A future version of Ghostty will make the contents of the crash
-> reports more easily viewable through the CLI and GUI.
-
-Crash reports end in the `.ghosttycrash` extension. The crash reports are in
-[Sentry envelope format](https://develop.sentry.dev/sdk/envelopes/). You can
-upload these to your own Sentry account to view their contents, but the format
-is also publicly documented so any other available tools can also be used.
-The `ghostty +crash-report` CLI command can be used to list any crash reports.
-A future version of Ghostty will show you the contents of the crash report
-directly in the terminal.
-
-To send the crash report to the Ghostty project, you can use the following
-CLI command using the [Sentry CLI](https://docs.sentry.io/cli/installation/):
-
-```shell-session
-SENTRY_DSN=https://e914ee84fd895c4fe324afa3e53dac76@o4507352570920960.ingest.us.sentry.io/4507850923638784 sentry-cli send-envelope --raw <path to ghostty crash>
+open macos/build/ReleaseLocal/Ghostty.app
 ```
 
-> [!WARNING]
->
-> The crash report can contain sensitive information. The report doesn't
-> purposely contain sensitive information, but it does contain the full
-> stack memory of each thread at the time of the crash. This information
-> is used to rebuild the stack trace but can also contain sensitive data
-> depending on when the crash occurred.
+- `-Dsentry=false`: no crash reporting in a personal build (and Sentry was one of
+  the libtool-mangled archives).
+- `-Dxcframework-target=native`: arm64-only; the x86_64 half hits the same
+  libtool issue and isn't needed locally.
+
+If a build fails with a wall of "undefined symbol" errors after a toolchain
+change, clear the caches first: `rm -rf .zig-cache ~/.cache/zig macos/build`.
+
+## Rebasing onto a newer Ghostty release
+
+The patch is a short, rebase-friendly series of commits. To carry it onto a new
+release:
+
+```sh
+git fetch origin --tags
+git rebase vX.Y.Z pixel-scroll
+```
+
+[`REBASING.md`](REBASING.md) lists every file the patch touches and what it does
+there, so conflicts can be re-applied by intent. If upstream lands native smooth
+scrolling ([discussion #3206](https://github.com/ghostty-org/ghostty/discussions/3206)),
+this fork can be dropped entirely.
+
+## Credits
+
+- [**Ghostty**](https://github.com/ghostty-org/ghostty) by Mitchell Hashimoto and
+  contributors — the terminal this builds on. Its original README is preserved as
+  [`README-upstream.md`](README-upstream.md).
+- The scrolling approach adapts a proof-of-concept by
+  [**@pfgithub**](https://github.com/pfgithub) in
+  [discussion #3206](https://github.com/ghostty-org/ghostty/discussions/3206),
+  reworked to integrate with the renderer directly.
+- Developed by Ian Kahn, with [Claude Code](https://claude.com/claude-code).
+
+## License
+
+MIT, inherited from upstream Ghostty. See [`LICENSE`](LICENSE).
