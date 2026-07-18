@@ -153,6 +153,7 @@
 				Features/ClipboardConfirmation/ClipboardConfirmationView.swift,
 				"Features/Command Palette/CommandPalette.swift",
 				"Features/Command Palette/TerminalCommandPalette.swift",
+				Features/Compose/ComposeBoxView.swift,
 				"Features/Custom App Icon/AppIcon.swift",
 				"Features/Custom App Icon/ColorizedGhosttyIcon.swift",
 				"Features/Custom App Icon/ColorizedGhosttyIconImage.swift",
