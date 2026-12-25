@@ -15,6 +15,7 @@ const Selection = @import("Selection.zig");
 const PageList = @import("PageList.zig");
 const StringMap = @import("StringMap.zig");
 const ScreenFormatter = @import("formatter.zig").ScreenFormatter;
+const Format = @import("formatter.zig").Format;
 const osc = @import("osc.zig");
 const pagepkg = @import("page.zig");
 const point = @import("point.zig");
@@ -2430,6 +2431,11 @@ pub const SelectionString = struct {
     /// If true, trim whitespace around the selection.
     trim: bool = true,
 
+    /// Output format. `.plain` is bare text; `.vt` interleaves SGR sequences
+    /// so the caller can tell how each run was styled (used by the compose
+    /// box to recognize and drop Claude Code's dim suggestion text).
+    emit: Format = .plain,
+
     /// If non-null, a stringmap will be written here. This will use
     /// the same allocator as the call to selectionString. The string will
     /// be duplicated here and in the return value so both must be freed.
@@ -2458,7 +2464,7 @@ pub fn selectionString(
     var formatter: ScreenFormatter = .init(
         self,
         .{
-            .emit = .plain,
+            .emit = opts.emit,
             .unwrap = true,
             .trim = opts.trim,
         },

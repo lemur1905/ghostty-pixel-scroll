@@ -2135,7 +2135,158 @@ pub const Cell = packed struct(u64) {
 
         return false;
     }
+
+    /// Index of the last cell on the row with visible (non-space) text,
+    /// or null if the row is blank.
+    pub fn lastTextIndex(cells: []const Cell) ?usize {
+        var x: usize = cells.len;
+        while (x > 0) {
+            x -= 1;
+            const cell = &cells[x];
+            if (!cell.hasText()) continue;
+            if (cell.codepoint() == ' ') continue;
+            return x;
+        }
+        return null;
+    }
+
+    /// Heuristic for a row that a program (tmux, a TUI such as Claude
+    /// Code or Codex) hard-wrapped itself: it printed a real newline at
+    /// the width it renders at, so the terminal sees two unrelated rows
+    /// even though the text (often a URL or path) continues. Callers
+    /// must already know the row's terminal wrap flag is not set.
+    ///
+    /// Two signals, either is enough:
+    ///
+    ///  1. Text reaches within one column of the right edge: the
+    ///     wrapper filled the row, so the next row almost certainly
+    ///     continues it.
+    ///
+    ///  2. The row ends in a hyphen glued to a word and the next row's
+    ///     first chunk would not have fit in the columns left over.
+    ///     Word wrappers such as textwrap (Codex/ratatui) and wrap-ansi
+    ///     treat a hyphen inside a word as a break opportunity, so a
+    ///     long path like ".../vac04-single-reversibility-direct/..."
+    ///     breaks right after a hyphen, leaving the row well short of
+    ///     the edge. The "would not have fit" check uses the next row's
+    ///     first chunk up to and including its first hyphen (the
+    ///     smallest piece the wrapper could have kept on this row): if
+    ///     even that fits in the leftover columns the wrapper had no
+    ///     reason to break here, so it is a real line end.
+    ///
+    /// `next` is the following physical row's cells, or null if there
+    /// is none (signal 2 then never fires).
+    pub fn looksHardWrapped(cells: []const Cell, next: ?[]const Cell) bool {
+        const last = lastTextIndex(cells) orelse return false;
+
+        // Signal 1: text reaches the right edge.
+        if (last + 2 >= cells.len) return true;
+
+        // Signal 2: hyphen break. The hyphen must be glued to a word
+        // (a lone " -" is a bullet or minus, not a split path).
+        if (cells[last].codepoint() != '-') return false;
+        if (last == 0) return false;
+        const before = &cells[last - 1];
+        if (!before.hasText() or before.codepoint() == ' ') return false;
+        const next_cells = next orelse return false;
+
+        // Measure the next row's first chunk: skip its indentation,
+        // then count up to and including the first hyphen, or up to
+        // the first blank / end of row.
+        var nx: usize = 0;
+        while (nx < next_cells.len) : (nx += 1) {
+            const cell = &next_cells[nx];
+            if (cell.hasText() and cell.codepoint() != ' ') break;
+        }
+        if (nx >= next_cells.len) return false;
+        var chunk: usize = 0;
+        while (nx < next_cells.len) : (nx += 1) {
+            const cell = &next_cells[nx];
+            if (!cell.hasText() or cell.codepoint() == ' ') break;
+            chunk += 1;
+            if (cell.codepoint() == '-') break;
+        }
+
+        // Columns the wrapper had left after the hyphen.
+        const leftover = cells.len - (last + 1);
+        return chunk > leftover;
+    }
 };
+
+/// Test helper: builds a row of `cols` cells from ASCII text, the rest
+/// left blank (no text), like a row a program printed then newlined.
+fn testRow(comptime cols: usize, text: []const u8) [cols]Cell {
+    var cells: [cols]Cell = @splat(.{});
+    for (text, 0..) |ch, i| cells[i] = .{
+        .content_tag = .codepoint,
+        .content = .{ .codepoint = ch },
+    };
+    return cells;
+}
+
+test "Cell.looksHardWrapped: text at the right edge" {
+    const full = testRow(10, "abcdefghij");
+    const near = testRow(10, "abcdefghi");
+    const short = testRow(10, "abcdefgh");
+    const next = testRow(10, "  more");
+    try testing.expect(Cell.looksHardWrapped(&full, &next));
+    try testing.expect(Cell.looksHardWrapped(&near, &next));
+    try testing.expect(!Cell.looksHardWrapped(&short, &next));
+    try testing.expect(Cell.looksHardWrapped(&full, null));
+    // Padded with explicit spaces to the edge, still short.
+    const padded = testRow(10, "abcdefgh  ");
+    try testing.expect(!Cell.looksHardWrapped(&padded, &next));
+    const blank = testRow(10, "");
+    try testing.expect(!Cell.looksHardWrapped(&blank, &next));
+}
+
+test "Cell.looksHardWrapped: hyphen break" {
+    // Codex/Claude Code shape: "…/runs/vac04-single-tcconst-reversibility-"
+    // then "  direct/outputs/…": the row ends at a hyphen 5 columns
+    // short of the edge because the next chunk "direct/outputs/v1-"
+    // (18) could not fit.
+    const row = testRow(24, "/runs/vac04-single-");
+    const cont = testRow(24, "  direct/outputs/v1-");
+    try testing.expect(Cell.looksHardWrapped(&row, &cont));
+
+    // A next chunk that would have fit in the 5 leftover columns
+    // means the wrapper had no reason to break: a real line end.
+    const tiny = testRow(24, "  x-");
+    try testing.expect(!Cell.looksHardWrapped(&row, &tiny));
+
+    // Short hyphen row (20 columns left): joins only when the next
+    // chunk truly would not fit (21 > 20).
+    const early = testRow(24, "foo-");
+    try testing.expect(!Cell.looksHardWrapped(&early, &cont));
+    const long_next = testRow(24, "  0123456789abcdefghijk");
+    try testing.expect(Cell.looksHardWrapped(&early, &long_next));
+    const fits_next = testRow(24, "  0123456789abcdefghij");
+    try testing.expect(!Cell.looksHardWrapped(&early, &fits_next));
+
+    // Space-padded hyphen row (TUIs paint the full row) still counts.
+    const padded = testRow(24, "/runs/vac04-single-  ");
+    try testing.expect(Cell.looksHardWrapped(&padded, &cont));
+
+    // A lone hyphen (bullet/minus) never joins.
+    const lone = testRow(24, "items -");
+    try testing.expect(!Cell.looksHardWrapped(&lone, &cont));
+    const only = testRow(24, "-");
+    try testing.expect(!Cell.looksHardWrapped(&only, &cont));
+
+    // No next row, or a blank next row: nothing to join.
+    try testing.expect(!Cell.looksHardWrapped(&row, null));
+    const blank = testRow(24, "");
+    try testing.expect(!Cell.looksHardWrapped(&row, &blank));
+
+    // The next row's chunk is measured up to and including its first
+    // hyphen: "ab-" is 3, which fits in the 12 columns left.
+    const early2 = testRow(24, "abcdefghijk-");
+    const hyph_next = testRow(24, "  ab-cdefghijklmnop");
+    try testing.expect(!Cell.looksHardWrapped(&early2, &hyph_next));
+    // With no hyphen it runs to the first space: 13 > 12 joins.
+    const word_next = testRow(24, "  abcdefghijklm jkl");
+    try testing.expect(Cell.looksHardWrapped(&early2, &word_next));
+}
 
 // Uncomment this when you want to do some math.
 // test "Page size calculator" {

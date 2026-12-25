@@ -467,6 +467,16 @@ extension Ghostty {
             return v
         }
 
+        /// `scroll-to-bottom = keystroke` (bit 0 of the packed struct).
+        /// Off means typing leaves the viewport where you scrolled it.
+        var scrollToBottomOnKeystroke: Bool {
+            guard let config = self.config else { return true }
+            var v: CUnsignedInt = 0b101
+            let key = "scroll-to-bottom"
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return true }
+            return v & 1 != 0
+        }
+
         var composeMinLines: UInt32 {
             guard let config = self.config else { return 2 }
             var v: CUnsignedInt = 2
@@ -514,6 +524,14 @@ extension Ghostty {
             guard let config = self.config else { return true }
             var v = true
             let key = "compose-enabled"
+            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            return v
+        }
+
+        var composeVoiceTap: Bool {
+            guard let config = self.config else { return true }
+            var v = true
+            let key = "compose-voice-tap"
             _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
             return v
         }

@@ -903,11 +903,32 @@ pub const RenderState = struct {
             row_cells,
         ) |y, row, cells| {
             const cells_slice = cells.slice();
+            const raws = cells_slice.items(.raw);
+
+            // Heuristic for lines hard-wrapped by a program rather
+            // than the terminal (tmux, TUIs): text at the right
+            // edge, or a hyphen break whose continuation would not
+            // have fit (see page.Cell.looksHardWrapped). Such a row
+            // is written without its trailing blanks or newline so
+            // link regexes match across the break.
+            const looks_hard_wrapped = !row.wrap and page.Cell.looksHardWrapped(
+                raws,
+                if (y + 1 < row_cells.len)
+                    row_cells[y + 1].slice().items(.raw)
+                else
+                    null,
+            );
+            const write_end: usize = if (looks_hard_wrapped)
+                (page.Cell.lastTextIndex(raws) orelse 0) + 1
+            else
+                raws.len;
+
             for (
                 0..,
-                cells_slice.items(.raw),
+                raws,
                 cells_slice.items(.grapheme),
             ) |x, cell, graphemes| {
+                if (x >= write_end) break;
                 // If the previous row looked hard-wrapped (see below),
                 // skip the continuation row's leading blanks so a URL
                 // split across the break becomes contiguous.
@@ -935,22 +956,6 @@ pub const RenderState = struct {
             }
 
             if (!row.wrap) {
-                // Heuristic for lines hard-wrapped by a program rather
-                // than the terminal (tmux, TUIs): a row with text
-                // reaching (within one column of) the right edge likely
-                // continues on the next row, so omit the newline to let
-                // link regexes match across the break.
-                const looks_hard_wrapped = full: {
-                    const raws = cells_slice.items(.raw);
-                    var rx: usize = raws.len;
-                    while (rx > 0) {
-                        rx -= 1;
-                        const cp = raws[rx].codepoint();
-                        if (cp == 0 or cp == ' ') continue;
-                        break :full rx + 2 >= raws.len;
-                    }
-                    break :full false;
-                };
                 if (looks_hard_wrapped) {
                     skip_leading_blanks = true;
                     continue;
@@ -1593,9 +1598,49 @@ test "string joins hard-wrapped rows" {
 
     // The full first row joins with the second, dropping the newline
     // and the continuation indent. The second row ends within the
-    // one-column edge tolerance so it too joins the (blank) third row,
-    // whose blanks are skipped; the trailing newline remains.
-    const expected = "ABCDEFG\x00\n";
+    // one-column edge tolerance so it too joins the (blank) third row:
+    // its trailing blank and the third row's leading blanks are
+    // skipped; the trailing newline remains.
+    const expected = "ABCDEFG\n";
+    try testing.expectEqualStrings(expected, result);
+}
+
+test "string joins hyphen-broken rows" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var t = try Terminal.init(alloc, .{
+        .cols = 12,
+        .rows = 5,
+    });
+    defer t.deinit(alloc);
+
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // A word wrapper (textwrap in Codex, wrap-ansi in Claude Code)
+    // breaks a long path after a hyphen, leaving the row short of the
+    // right edge: "/a/vac-" is 7 of 12 columns, but the next chunk
+    // "single-" (7) would not have fit in the 5 left over. The last
+    // row ends in a hyphen too, but its continuation "x" fits, so
+    // that is a real line end (e.g. a bullet-less "foo-" then "x").
+    try s.nextSlice("/a/vac-\r\n  single-\r\n  dir.txt\r\nfoo-\r\nx");
+
+    var state: RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    var w = std.Io.Writer.Allocating.init(alloc);
+    defer w.deinit();
+
+    try state.string(&w.writer, null);
+
+    const result = try w.toOwnedSlice();
+    defer alloc.free(result);
+
+    const expected = "/a/vac-single-dir.txt\x00\x00\x00\n" ++
+        "foo-\x00\x00\x00\x00\x00\x00\x00\x00\n" ++
+        "x\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\n";
     try testing.expectEqualStrings(expected, result);
 }
 

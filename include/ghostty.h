@@ -785,6 +785,7 @@ typedef enum {
   GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN,
   GHOSTTY_ACTION_OPEN_URL_KIND_TEXT,
   GHOSTTY_ACTION_OPEN_URL_KIND_HTML,
+  GHOSTTY_ACTION_OPEN_URL_KIND_REVEAL,
 } ghostty_action_open_url_kind_e;
 
 // apprt.action.OpenUrl.C
@@ -871,6 +872,9 @@ typedef enum {
   GHOSTTY_ACTION_TOGGLE_COMPOSE,
   GHOSTTY_ACTION_TOGGLE_COMPOSE_AUTO_POPUP,
   GHOSTTY_ACTION_COMPOSE_BYPASS_ONCE,
+  GHOSTTY_ACTION_TOGGLE_COMPOSE_SCROLL_ON_OPEN,
+  GHOSTTY_ACTION_START_COMPOSE_VOICE,
+  GHOSTTY_ACTION_RESUME_CLAUDE_SESSIONS,
   GHOSTTY_ACTION_TOGGLE_VISIBILITY,
   GHOSTTY_ACTION_TOGGLE_BACKGROUND_OPACITY,
   GHOSTTY_ACTION_MOVE_TAB,
@@ -1095,6 +1099,8 @@ void ghostty_surface_set_color_scheme(ghostty_surface_t,
 ghostty_input_mods_e ghostty_surface_key_translation_mods(ghostty_surface_t,
                                                           ghostty_input_mods_e);
 bool ghostty_surface_key(ghostty_surface_t, ghostty_input_key_s);
+void ghostty_surface_set_hold_viewport_on_keys(ghostty_surface_t, bool);
+void ghostty_surface_set_scroll_viewport_on_keys(ghostty_surface_t, bool);
 bool ghostty_surface_key_is_binding(ghostty_surface_t,
                                     ghostty_input_key_s,
                                     ghostty_binding_flags_e*);
@@ -1130,10 +1136,14 @@ void ghostty_surface_complete_clipboard_request(ghostty_surface_t,
                                                 bool);
 bool ghostty_surface_has_selection(ghostty_surface_t);
 bool ghostty_surface_read_selection(ghostty_surface_t, ghostty_text_s*);
+bool ghostty_surface_read_text_styled(ghostty_surface_t,
+                                      ghostty_selection_s,
+                                      ghostty_text_s*);
 bool ghostty_surface_read_text(ghostty_surface_t,
                                ghostty_selection_s,
                                ghostty_text_s*);
 void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
+bool ghostty_surface_link_path(ghostty_surface_t, bool, ghostty_text_s*);
 
 #ifdef __APPLE__
 void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);

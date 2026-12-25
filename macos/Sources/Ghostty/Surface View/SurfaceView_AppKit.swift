@@ -206,6 +206,15 @@ extension Ghostty {
         /// state so we're mixing this with direct surface access.
         private(set) var surfaceModel: Ghostty.Surface?
 
+        /// Tap-Space toggle for Claude Code's hold-to-talk voice (fork,
+        /// compose-voice-tap). Sees Space before the compose box does.
+        lazy var composeVoiceTap = ComposeVoiceTap(surfaceView: self)
+
+        /// Fork: window restoration typed `claudel --resume <id>` at this
+        /// terminal's prompt (ClaudeSessionRestore) and the user hasn't
+        /// typed here since, so resume_claude_sessions may press Enter.
+        var pendingClaudeResume = false
+
         /// Returns the underlying C value for the surface. See "note" on surfaceModel.
         var surface: ghostty_surface_t? {
             surfaceModel?.unsafeCValue
@@ -228,6 +237,12 @@ extension Ghostty {
         // True when we've consumed a left mouse-down only to move focus and
         // should suppress the matching mouse-up from being reported.
         private var suppressNextLeftMouseUp: Bool = false
+
+        // Fork: a Cmd+mouse-down on a link that is an existing local file.
+        // The press is held back from the core until we know whether this
+        // is a click (replayed on mouse-up, so Cmd+click still opens) or a
+        // drag (the file is dragged out as a file URL, e.g. into Dropover).
+        private var pendingLinkDrag: (url: URL, event: NSEvent)?
 
         // A small delay that is introduced before a title change to avoid flickers
         private var titleChangeTimer: Timer?
@@ -448,6 +463,7 @@ extension Ghostty {
             // sent to stop things like mouse selection.
             if !focused {
                 suppressNextLeftMouseUp = false
+                composeVoiceTap.reset("focus lost")
             }
 
             // Notify libghostty
@@ -552,6 +568,33 @@ extension Ghostty {
             default:
                 // We ignore unknown shapes.
                 return
+            }
+        }
+
+        /// Seconds the mouse pointer may sit still over the terminal before
+        /// it's hidden; it comes back on the next mouse movement.
+        private static let pointerIdleHideDelay: TimeInterval = 3
+        private var pointerIdleTimer: Timer?
+        private var pointerIdleLocation: NSPoint = .zero
+
+        /// Hide the pointer once it has been still over this surface for
+        /// pointerIdleHideDelay. The surface only sees moves over itself, so
+        /// before hiding, check the pointer hasn't moved elsewhere (e.g. in
+        /// the compose box) since; if it has, wait another full delay.
+        private func restartPointerIdleTimer() {
+            pointerIdleTimer?.invalidate()
+            pointerIdleLocation = NSEvent.mouseLocation
+            pointerIdleTimer = Timer.scheduledTimer(
+                withTimeInterval: Self.pointerIdleHideDelay, repeats: false
+            ) { [weak self] _ in
+                guard let self, self.mouseOverSurface else { return }
+                guard NSEvent.mouseLocation == self.pointerIdleLocation else {
+                    self.restartPointerIdleTimer()
+                    return
+                }
+                guard NSEvent.pressedMouseButtons == 0,
+                      self.window?.isKeyWindow == true else { return }
+                NSCursor.setHiddenUntilMouseMoves(true)
             }
         }
 
@@ -908,8 +951,80 @@ extension Ghostty {
 
         override func mouseDown(with event: NSEvent) {
             guard let surface = self.surface else { return }
+            pendingLinkDrag = nil
+
+            // Fork: Cmd+press on a path link waits to see if it's a drag.
+            if let url = linkDragURL(for: event) {
+                pendingLinkDrag = (url, event)
+                return
+            }
+
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
+        }
+
+        /// Fork: if this Cmd+mouse-down is on a link that names an existing
+        /// local file or folder, its file URL. Uses the same link detection
+        /// and path resolution as Cmd+click (relative paths resolve against
+        /// the terminal's pwd).
+        private func linkDragURL(for event: NSEvent) -> URL? {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags.intersection([.command, .shift, .option, .control]) == .command else { return nil }
+            return linkFileURL(at: event, requireMods: true)
+        }
+
+        /// Fork: the file URL of an existing local file/folder named by the
+        /// link under this event's pointer, if any. requireMods: only links
+        /// active under the current modifiers (Cmd); otherwise any link.
+        private func linkFileURL(at event: NSEvent, requireMods: Bool) -> URL? {
+            guard let surface, let surfaceModel else { return nil }
+
+            // Make sure the core's cursor position and mods match this press.
+            let pos = self.convert(event.locationInWindow, from: nil)
+            surfaceModel.sendMousePos(Ghostty.Input.MousePosEvent(
+                x: pos.x,
+                y: frame.height - pos.y,
+                mods: .init(nsFlags: event.modifierFlags)
+            ))
+
+            var text = ghostty_text_s()
+            guard ghostty_surface_link_path(surface, requireMods, &text) else { return nil }
+            defer { ghostty_surface_free_text(surface, &text) }
+            guard text.text_len > 0 else { return nil }
+            let str = String(cString: text.text)
+
+            let url: URL
+            if str.hasPrefix("file://") {
+                guard let u = URL(string: str), u.isFileURL else { return nil }
+                url = u
+            } else {
+                url = URL(fileURLWithPath: (str as NSString).expandingTildeInPath)
+            }
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return url.standardizedFileURL
+        }
+
+        /// Fork: put a link's file on the pasteboard as a file (pastes as
+        /// the file in Finder/Dropover/Mail) plus its path as plain text
+        /// (pastes as the path in text fields and terminals).
+        @objc func copyLinkFile(_ sender: NSMenuItem) {
+            guard let url = sender.representedObject as? URL else { return }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.writeObjects([url as NSURL])
+            pb.setString(url.path, forType: .string)
+        }
+
+        /// Fork: start dragging the pending link's file out of the terminal.
+        private func beginLinkDrag(_ pending: (url: URL, event: NSEvent)) {
+            let item = NSDraggingItem(pasteboardWriter: pending.url as NSURL)
+            let icon = NSWorkspace.shared.icon(forFile: pending.url.path)
+            icon.size = NSSize(width: 32, height: 32)
+            let start = self.convert(pending.event.locationInWindow, from: nil)
+            item.setDraggingFrame(
+                NSRect(x: start.x - 16, y: start.y - 16, width: 32, height: 32),
+                contents: icon)
+            beginDraggingSession(with: [item], event: pending.event, source: self)
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -925,6 +1040,15 @@ extension Ghostty {
 
             // If we have an active surface, report the event
             guard let surface = self.surface else { return }
+
+            // Fork: a held-back Cmd+press on a path link that never became
+            // a drag is a plain Cmd+click: replay the press first.
+            if let pending = pendingLinkDrag {
+                pendingLinkDrag = nil
+                let downMods = Ghostty.ghosttyMods(pending.event.modifierFlags)
+                ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, downMods)
+            }
+
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, mods)
 
@@ -985,6 +1109,7 @@ extension Ghostty {
         override func mouseEntered(with event: NSEvent) {
             mouseOverSurface = true
             super.mouseEntered(with: event)
+            restartPointerIdleTimer()
 
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
@@ -1006,6 +1131,8 @@ extension Ghostty {
         override func mouseExited(with event: NSEvent) {
             mouseOverSurface = false
             mouseLocationInSurface = nil
+            pointerIdleTimer?.invalidate()
+            pointerIdleTimer = nil
             guard let surfaceModel else { return }
 
             // If the mouse is being dragged then we don't have to emit
@@ -1027,6 +1154,7 @@ extension Ghostty {
         override func mouseMoved(with event: NSEvent) {
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
+            restartPointerIdleTimer()
 
             guard let surfaceModel else { return }
 
@@ -1050,6 +1178,19 @@ extension Ghostty {
         }
 
         override func mouseDragged(with event: NSEvent) {
+            // Fork: Cmd+drag on a path link drags the file. Small jitter
+            // under the threshold stays a click and isn't sent to the core
+            // (it would start a selection).
+            if let pending = pendingLinkDrag {
+                let start = pending.event.locationInWindow
+                let now = event.locationInWindow
+                let threshold: CGFloat = 4
+                guard hypot(now.x - start.x, now.y - start.y) >= threshold else { return }
+                pendingLinkDrag = nil
+                beginLinkDrag(pending)
+                return
+            }
+
             self.mouseMoved(with: event)
         }
 
@@ -1125,8 +1266,10 @@ extension Ghostty {
             var userInfo: [AnyHashable: Any] = [:]
             if let string = pasteboard.string(forType: .string), !string.isEmpty {
                 userInfo[Foundation.Notification.Name.ghosttyComposeSeedKey] = string
+                userInfo[Foundation.Notification.Name.ghosttyComposeSeedIsPasteKey] = true
             } else if let image = NSImage(pasteboard: pasteboard) {
-                userInfo[Foundation.Notification.Name.ghosttyComposeSeedImageKey] = image
+                userInfo[Foundation.Notification.Name.ghosttyComposeSeedAttachmentsKey] =
+                    [ComposeAttachment(image: image)]
             } else {
                 return false
             }
@@ -1146,6 +1289,26 @@ extension Ghostty {
 
             // On any keyDown event we unset our bell state
             bell = false
+
+            // Fork: with scroll-to-bottom = no-keystroke, keys typed
+            // straight into Claude Code / Codex (compose box off or
+            // bypassed) still bring you back to the prompt; plain shells
+            // stay where you scrolled.
+            ghostty_surface_set_scroll_viewport_on_keys(
+                surface, ComposeAutoPopupStore.titleLooksLikeAgent(self))
+
+            // Fork: typing here takes over a restored Claude resume prompt;
+            // resume_claude_sessions must not press Enter on top of it.
+            pendingClaudeResume = false
+
+            // Voice tap (fork): a tapped leading Space on an empty Claude
+            // Code prompt toggles hold-to-talk dictation; see
+            // ComposeVoiceTap. Ahead of the compose box so its Space
+            // handoff never sees these keys.
+            if keySequence.isEmpty, keyTables.isEmpty, !hasMarkedText(),
+               composeVoiceTap.handleKeyDown(event) {
+                return
+            }
 
             // Compose auto-popup one-shot bypass (fork): the Enter that
             // submits the directly-typed command re-arms auto-popup. The
@@ -1316,6 +1479,7 @@ extension Ghostty {
         }
 
         override func keyUp(with event: NSEvent) {
+            if composeVoiceTap.handleKeyUp(event) { return }
             _ = keyAction(GHOSTTY_ACTION_RELEASE, event: event)
         }
 
@@ -1384,6 +1548,46 @@ extension Ghostty {
                pasteMods == [.command] || pasteMods == [.control],
                ComposeAutoPopupStore.shared.isEnabled(for: self),
                composeAutoPopupPaste() {
+                return true
+            }
+
+            // Fork: with auto-popup off, Cmd+V of an image in an agent tab
+            // does what Ctrl+V does there (Claude Code, claude-focus and
+            // Codex read the image from the clipboard on Ctrl+V). Ghostty's
+            // own paste only handles text, so otherwise nothing happens.
+            if keySequence.isEmpty,
+               keyTables.isEmpty,
+               event.keyCode == 0x09,
+               pasteMods == [.command],
+               ComposeAutoPopupStore.agent(for: self) != nil,
+               NSPasteboard.general.string(forType: .string) == nil,
+               let image = NSImage(pasteboard: NSPasteboard.general),
+               let surfaceModel {
+                // claude-focus takes the image over its socket; a
+                // synthetic Ctrl+V sent from here never reached it.
+                switch ComposeFocusLink.send(text: "", images: [image], submit: false, for: self) {
+                case .sent:
+                    return true
+                case .dialog:
+                    NSSound.beep()
+                    return true
+                case .unavailable:
+                    break
+                }
+
+                // The legacy key encoding derives Ctrl+V's control byte
+                // (0x16) from the key's codepoint, so both must be set.
+                surfaceModel.sendKeyEvent(.init(
+                    key: .v,
+                    action: .press,
+                    text: "\u{16}",
+                    mods: .ctrl,
+                    unshiftedCodepoint: 0x76))
+                surfaceModel.sendKeyEvent(.init(
+                    key: .v,
+                    action: .release,
+                    mods: .ctrl,
+                    unshiftedCodepoint: 0x76))
                 return true
             }
 
@@ -1643,6 +1847,14 @@ extension Ghostty {
                 menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
             }
             menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
+
+            // Fork: right-click on a path link offers to copy the file
+            // itself (paste it into Finder, Dropover, Mail, an upload).
+            if let url = linkFileURL(at: event, requireMods: false) {
+                item = menu.addItem(withTitle: "Copy File", action: #selector(copyLinkFile(_:)), keyEquivalent: "")
+                item.representedObject = url
+                item.setImageIfDesired(systemSymbolName: "doc.on.doc")
+            }
 
             menu.addItem(.separator())
             item = menu.addItem(withTitle: "Split Right", action: #selector(splitRight(_:)), keyEquivalent: "")
@@ -1926,7 +2138,16 @@ extension Ghostty {
             let savedTitle = try container.decodeIfPresent(String.self, forKey: .title)
             let isUserSetTitle = try container.decodeIfPresent(Bool.self, forKey: .isUserSetTitle) ?? false
 
+            // Fork: if a Claude Code session was killed in this terminal
+            // (quit, crash), type its resume command at the new prompt
+            // without pressing Enter.
+            let claudeResume = uuid.flatMap {
+                ClaudeSessionRestore.command(for: $0, restoredPwd: config.workingDirectory)
+            }
+            if let claudeResume { config.initialInput = claudeResume }
+
             self.init(app, baseConfig: config, uuid: uuid)
+            self.pendingClaudeResume = claudeResume != nil
 
             // Restore the saved title after initialization
             if let title = savedTitle {
@@ -2278,6 +2499,25 @@ extension Ghostty.SurfaceView: NSMenuItemValidation {
     }
 }
 
+// MARK: NSDraggingSource (fork: Cmd+drag a path link out as a file)
+
+extension Ghostty.SurfaceView: NSDraggingSource {
+    func draggingSession(
+        _ session: NSDraggingSession,
+        sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        // Copy (or link) only, never move or generic (which Finder turns
+        // into a move on the same volume): dragging a path out of the
+        // terminal must not move the user's file.
+        [.copy, .link]
+    }
+
+    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool {
+        // Cmd is held to start the drag; don't let it change the operation.
+        true
+    }
+}
+
 // MARK: NSDraggingDestination
 
 extension Ghostty.SurfaceView {
@@ -2288,6 +2528,10 @@ extension Ghostty.SurfaceView {
     ]
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        // Fork: a path dragged out of this terminal and dropped back on
+        // it is a cancelled drag, not a paste of its own path.
+        if (sender.draggingSource as AnyObject?) === self { return [] }
+
         guard let types = sender.draggingPasteboard.types else { return [] }
 
         // If the dragging object contains none of our types then we return none.
@@ -2303,6 +2547,21 @@ extension Ghostty.SurfaceView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
+
+        // Fork: files dropped on an agent tab with the compose box in use
+        // become box attachments with a thumbnail, like a pasted screenshot.
+        // Images reach the agent via the box's Ctrl+V delivery, other files
+        // as paths. Otherwise (shell tab, auto-popup off, dropped text) the
+        // path or text is inserted as stock Ghostty does.
+        if ComposeAutoPopupStore.shared.isEnabled(for: self),
+           ComposeAutoPopupStore.titleLooksLikeAgent(self),
+           let attachments = ComposeAttachment.attachments(from: pb) {
+            NotificationCenter.default.post(
+                name: .ghosttyComposeAutoPopup,
+                object: self,
+                userInfo: [Foundation.Notification.Name.ghosttyComposeSeedAttachmentsKey: attachments])
+            return true
+        }
 
         let content: String?
         if let url = pb.string(forType: .URL) {

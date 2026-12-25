@@ -66,7 +66,7 @@ extension CursorStyle {
         case .grabActive:
             return .closedHand
         case .horizontalText:
-            return .iBeam
+            return NSCursor.prominentIBeam
         case .verticalText:
             return .iBeamCursorForVerticalLayout
         case .link:
@@ -115,4 +115,38 @@ extension CursorStyle {
             return .operationNotAllowed
         }
     }
+}
+
+extension NSCursor {
+    /// The terminal's text pointer: the system I-beam's size and weight,
+    /// but orange with a dark outline so it's easier to find on both light
+    /// and dark backgrounds. Drawn once; hotspot at the center like `.iBeam`.
+    static let prominentIBeam: NSCursor = {
+        let size = NSSize(width: 12, height: 22)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let midX = rect.midX
+            let top = rect.maxY - 2
+            let bottom = rect.minY + 2
+            let serif: CGFloat = 3.5
+
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: midX, y: bottom))
+            path.line(to: NSPoint(x: midX, y: top))
+            path.move(to: NSPoint(x: midX - serif, y: top))
+            path.line(to: NSPoint(x: midX + serif, y: top))
+            path.move(to: NSPoint(x: midX - serif, y: bottom))
+            path.line(to: NSPoint(x: midX + serif, y: bottom))
+            path.lineCapStyle = .round
+
+            NSColor.black.withAlphaComponent(0.85).setStroke()
+            path.lineWidth = 3
+            path.stroke()
+
+            NSColor(red: 1.0, green: 0.48, blue: 0.0, alpha: 1).setStroke()
+            path.lineWidth = 1.25
+            path.stroke()
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
 }

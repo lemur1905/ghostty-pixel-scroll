@@ -253,6 +253,18 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = "Scroll to the bottom of the screen.",
         }},
 
+        .scroll_to_bottom_remember => comptime &.{.{
+            .action = .scroll_to_bottom_remember,
+            .title = "Scroll to Bottom (Remember Position)",
+            .description = "Remember the scroll position, then scroll to the bottom.",
+        }},
+
+        .scroll_to_remembered => comptime &.{.{
+            .action = .scroll_to_remembered,
+            .title = "Scroll Back to Remembered Position",
+            .description = "Scroll back to where Scroll to Bottom (Remember Position) left.",
+        }},
+
         .scroll_to_selection => comptime &.{.{
             .action = .scroll_to_selection,
             .title = "Scroll to Selection",
@@ -633,6 +645,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = "Toggle the float on top state of the current window.",
         }},
 
+        .resume_claude_sessions => comptime &.{.{
+            .action = .resume_claude_sessions,
+            .title = "Resume Claude Sessions",
+            .description = "Resume every Claude Code session restored after a quit (macOS only).",
+        }},
+
         .toggle_secure_input => comptime &.{.{
             .action = .toggle_secure_input,
             .title = "Toggle Secure Input",
@@ -714,6 +732,8 @@ fn actionCommands(action: Action.Key) []const Command {
         .toggle_compose,
         .toggle_compose_auto_popup,
         .compose_bypass_once,
+        .toggle_compose_scroll_on_open,
+        .start_compose_voice,
         .toggle_quick_terminal,
         .toggle_visibility,
         .previous_tab,

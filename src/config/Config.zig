@@ -931,7 +931,12 @@ palette: Palette = .{},
 /// - `output` If set, scroll the surface to the bottom if there is new data
 ///   to display (e.g., when new lines are printed to the terminal).
 ///
-/// The default is `keystroke, no-output`.
+/// - `enter` (fork addition) If set, scroll the surface to the bottom when
+///   the user presses Enter, even if `keystroke` is disabled. Use
+///   `no-keystroke,enter` to type while scrolled up in the scrollback and
+///   only jump to the bottom when you submit.
+///
+/// The default is `keystroke, no-output, enter`.
 @"scroll-to-bottom": ScrollToBottom = .default,
 
 /// Determines whether running programs can detect the shift key pressed with a
@@ -1525,6 +1530,21 @@ title: ?[:0]const u8 = null,
 /// The size in points of image attachment thumbnails in the compose box.
 /// macOS only. (Fork addition.)
 @"compose-thumbnail-size": u32 = 72,
+
+/// The voice key (the `start_compose_voice` keybind, default `alt+space`)
+/// toggles Claude Code's voice dictation without auto-submit. When Claude
+/// Code's voice mode is in hold mode (`/voice hold`), the voice key in a
+/// Claude Code tab (terminal prompt or compose box, with or without text)
+/// starts dictation in the compose box (opening it if needed), and a Space
+/// tap stops it, leaving the transcript in the box to edit before sending.
+/// Ghostty does this by feeding Claude Code a stream of Space key repeats,
+/// so it looks like the key is being held. While active, the voice key is
+/// the only way to start voice: holding Space just types one space. Does
+/// nothing (Space keeps Claude Code's own behavior) when Claude Code is in
+/// tap mode (`/voice tap`, which submits on the second tap) or voice is
+/// off, as read from `~/.claude/settings.json`. macOS only. (Fork
+/// addition.)
+@"compose-voice-tap": bool = true,
 
 /// Delay in milliseconds between pasting the compose box contents into
 /// the terminal and the synthetic Enter that submits them. Sent with no
@@ -2507,6 +2527,11 @@ keybind: Keybinds = .{},
 ///   * `copy-or-paste` - If there is a selection, copy the selected text to
 ///      the clipboard; otherwise, paste the contents of the clipboard.
 ///   * `ignore` - Do nothing, ignore the right-click.
+///
+/// Regardless of this setting, a right-click with the link modifier held
+/// (command on macOS, control on Linux; on a Mac trackpad that is Cmd +
+/// two-finger tap) on a link that is a local file path reveals that file
+/// in its parent folder (Finder on macOS) instead.
 ///
 /// The default value is `context-menu`.
 @"right-click-action": RightClickAction = .@"context-menu",
@@ -6953,6 +6978,15 @@ pub const Keybinds = struct {
 
         // Mac-specific keyboard bindings.
         if (comptime builtin.target.os.tag.isDarwin()) {
+            // Compose box voice (fork). NOT performable: performable
+            // bindings are left out of the reverse map, and the macOS side
+            // finds the voice key through it (ghostty_config_trigger).
+            try self.set.put(
+                alloc,
+                .{ .key = .{ .physical = .space }, .mods = .{ .alt = true } },
+                .start_compose_voice,
+            );
+
             try self.set.put(
                 alloc,
                 .{ .key = .{ .unicode = 'q' }, .mods = .{ .super = true } },
@@ -10222,6 +10256,7 @@ pub const Scrollbar = enum {
 pub const ScrollToBottom = packed struct {
     keystroke: bool = true,
     output: bool = false,
+    enter: bool = true,
 
     pub const default: ScrollToBottom = .{};
 };

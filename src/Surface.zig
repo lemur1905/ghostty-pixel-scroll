@@ -155,6 +155,24 @@ selection_scroll_active: bool = false,
 /// always enabled in this state.
 readonly: bool = false,
 
+/// While true, key input does not move the viewport to the bottom even
+/// with scroll-to-bottom = keystroke. The macOS compose box sets it around
+/// the keys it sends for you (voice push-to-talk spaces, clearing the
+/// prompt) when you've asked it to stay where you scrolled.
+hold_viewport_on_keys: bool = false,
+
+/// While true, key input scrolls the viewport to the bottom even with
+/// scroll-to-bottom = no-keystroke. The macOS app sets it per keypress
+/// for Claude Code / Codex tabs, where keys typed straight into the agent
+/// (compose box off) should bring you back to the prompt.
+scroll_viewport_on_keys: bool = false,
+
+/// Viewport top-left saved by scroll_to_bottom_remember (a tracked pin on
+/// the primary screen, which is never freed), plus the sub-cell pixel
+/// offset at the time. scroll_to_remembered restores and clears it.
+remembered_scroll_pin: ?*terminal.Pin = null,
+remembered_scroll_y: f64 = 0,
+
 /// Used to send notifications that long running commands have finished.
 /// Requires that shell integration be active. Should represent a nanosecond
 /// precision timestamp. It does not necessarily need to correspond to the
@@ -1890,20 +1908,23 @@ pub fn dumpText(
 ) !Text {
     self.renderer_state.mutex.lock();
     defer self.renderer_state.mutex.unlock();
-    return try self.dumpTextLocked(alloc, sel);
+    return try self.dumpTextLocked(alloc, sel, .plain);
 }
 
 /// Same as `dumpText` but assumes the renderer state mutex is already
-/// held.
+/// held. `emit` selects plain text or VT (SGR-annotated) output; see
+/// `Screen.SelectionString.emit`.
 pub fn dumpTextLocked(
     self: *Surface,
     alloc: Allocator,
     sel: terminal.Selection,
+    emit: terminal.Format,
 ) !Text {
     // Read out the text
     const text = try self.io.terminal.screens.active.selectionString(alloc, .{
         .sel = sel,
         .trim = false,
+        .emit = emit,
     });
     errdefer alloc.free(text);
 
@@ -2788,12 +2809,21 @@ pub fn keyCallback(
             try self.setSelection(null);
         }
 
-        if (self.config.scroll_to_bottom.keystroke) self.io.terminal.scrollViewport(.bottom);
+        // Fork: `scroll-to-bottom = enter` scrolls on Enter alone, so with
+        // `no-keystroke` you can type while reading scrollback and only
+        // jump down when you submit.
+        const is_enter = event.key == .enter or event.key == .numpad_enter;
+        const scroll = self.config.scroll_to_bottom.keystroke or
+            self.scroll_viewport_on_keys or
+            (is_enter and self.config.scroll_to_bottom.enter);
+        if (!self.hold_viewport_on_keys and scroll) {
+            self.io.terminal.scrollViewport(.bottom);
 
-        // Typing resets any sub-cell scroll offset so the prompt row
-        // isn't rendered partially clipped at the viewport edge.
-        self.mouse.pending_scroll_y = 0;
-        self.renderer_state.mouse.pending_scroll_y = 0;
+            // Typing resets any sub-cell scroll offset so the prompt row
+            // isn't rendered partially clipped at the viewport edge.
+            self.mouse.pending_scroll_y = 0;
+            self.renderer_state.mouse.pending_scroll_y = 0;
+        }
 
         try self.queueRender();
     }
@@ -4219,6 +4249,17 @@ pub fn mouseButtonCallback(
             break :pin pin;
         };
 
+        // Cmd (macOS) / Ctrl (Linux) + right-click on a local path link
+        // reveals the file in its parent folder instead of showing the
+        // context menu. On a Mac trackpad this is Cmd + two-finger tap.
+        // Non-path links (http URLs etc.) fall through to the normal
+        // right-click behavior.
+        if (self.maybeRevealLinkParent(pos)) |revealed| {
+            if (revealed) return true;
+        } else |err| {
+            log.warn("error revealing link parent err={}", .{err});
+        }
+
         switch (self.config.right_click_action) {
             .ignore => {},
             .@"context-menu" => {
@@ -4608,26 +4649,20 @@ fn linkAtPin(
 const link_hard_wrap_max_join = 3;
 
 /// Heuristic for detecting lines hard-wrapped by a program rather than
-/// the terminal: returns true if the physical row at the given pin has
-/// text reaching (within one column of) the right edge. Programs that
-/// do their own wrapping (tmux, TUIs like Claude Code) emit a real
-/// newline at the width they render at, so a row full of text likely
-/// continues on the next row even though the terminal didn't wrap it.
-/// Soft-wrapped rows return false; the terminal already knows those
-/// continue and selectLine handles them.
+/// the terminal (tmux, TUIs like Claude Code and Codex). See
+/// terminal.Cell.looksHardWrapped for the two signals (text at the
+/// right edge, or a hyphen break whose continuation would not have
+/// fit). Soft-wrapped rows return false; the terminal already knows
+/// those continue and selectLine handles them.
 fn rowLooksHardWrapped(pin: terminal.Pin) bool {
     const rac = pin.rowAndCell();
     if (rac.row.wrap) return false;
     const cells = pin.node.data.getCells(rac.row);
-    var x: usize = cells.len;
-    while (x > 0) {
-        x -= 1;
-        const cell = &cells[x];
-        if (!cell.hasText()) continue;
-        if (cell.codepoint() == ' ') continue;
-        return x + 2 >= cells.len;
-    }
-    return false;
+    const next: ?[]const terminal.Cell = if (pin.down(1)) |below| next: {
+        const below_rac = below.rowAndCell();
+        break :next below.node.data.getCells(below_rac.row);
+    } else null;
+    return terminal.Cell.looksHardWrapped(cells, next);
 }
 
 /// Builds a copy of the string map with hard-wrap artifacts removed:
@@ -4650,6 +4685,13 @@ fn joinHardWrappedMap(
     var i: usize = 0;
     while (i < orig.string.len) : (i += 1) {
         if (orig.string[i] == '\n') {
+            // Drop trailing spaces before the break (a hyphen-broken
+            // row is padded to the edge by TUIs) and the indentation
+            // after it.
+            while (str.items.len > 0 and str.items[str.items.len - 1] == ' ') {
+                _ = str.pop();
+                _ = pins.pop();
+            }
             while (i + 1 < orig.string.len and orig.string[i + 1] == ' ') i += 1;
             continue;
         }
@@ -4679,6 +4721,9 @@ fn stripHardWrapBreaks(
     var i: usize = 0;
     while (i < str.len) : (i += 1) {
         if (str[i] == '\n') {
+            while (out.items.len > 0 and out.items[out.items.len - 1] == ' ') {
+                _ = out.pop();
+            }
             while (i + 1 < str.len and str[i + 1] == ' ') i += 1;
             continue;
         }
@@ -4743,6 +4788,98 @@ fn processLinks(self: *Surface, pos: apprt.CursorPos) !bool {
     }
 
     return true;
+}
+
+/// If the link-open modifier (Cmd/Ctrl) is held and the link under the
+/// given position is a local filesystem path, reveal that path in its
+/// parent folder (Finder on macOS) and return true. Returns false when
+/// the modifier isn't held, there is no link, or the link isn't a path,
+/// so the caller can continue with its normal handling.
+///
+/// Requires the renderer state mutex is held.
+fn maybeRevealLinkParent(self: *Surface, pos: apprt.CursorPos) !bool {
+    const target = try self.localPathLinkAtPos(self.alloc, pos, true) orelse return false;
+    defer self.alloc.free(target);
+    try self.openUrl(.{ .kind = .reveal, .url = target });
+    return true;
+}
+
+/// If the link-open modifier (Cmd/Ctrl) is held and the link under the
+/// given position is a local filesystem path, return that path (absolute,
+/// `~`-relative, or a file:// URI), normalized exactly like a plain link
+/// click (see processLinks). Relative paths are resolved against the
+/// terminal pwd. Returns null for no link, non-path links (http URLs),
+/// or when the modifier isn't held (only checked if require_mods).
+/// Caller owns the returned memory.
+///
+/// Used by Cmd+right-click reveal and by the macOS app's Cmd+drag of a
+/// path link (drag the file out of the terminal, e.g. into Dropover).
+///
+/// Requires the renderer state mutex is held.
+pub fn localPathLinkAtPos(
+    self: *Surface,
+    alloc: Allocator,
+    pos: apprt.CursorPos,
+    require_mods: bool,
+) !?[:0]const u8 {
+    const link: Link = link: {
+        if (require_mods) {
+            const mouse_mods = self.mouseModsWithCapture(self.mouse.mods);
+            if (!mouse_mods.equal(input.ctrlOrSuper(.{}))) return null;
+            break :link try self.linkAtPos(pos) orelse return null;
+        }
+
+        // No modifier required (e.g. building the right-click menu):
+        // check OSC8 hyperlinks and every configured link regardless of
+        // the mods they normally need.
+        const screen: *terminal.Screen = self.renderer_state.terminal.screens.active;
+        const point = self.posToViewport(pos.x, pos.y);
+        const pin = screen.pages.pin(.{ .viewport = point }) orelse return null;
+        if (pin.rowAndCell().cell.hyperlink) break :link .{
+            .action = ._open_osc8,
+            .selection = terminal.Selection.init(pin, pin, false),
+        };
+        break :link try self.linkAtPin(pin, null) orelse return null;
+    };
+    switch (link.action) {
+        .open => {
+            const raw = try self.io.terminal.screens.active.selectionString(self.alloc, .{
+                .sel = link.selection,
+                .trim = false,
+            });
+            defer self.alloc.free(raw);
+
+            // Same normalization as a plain click (see processLinks).
+            const str = try stripHardWrapBreaks(self.alloc, raw);
+            defer self.alloc.free(str);
+
+            const resolved_path = try self.resolvePathForOpening(str);
+            defer if (resolved_path) |p| self.alloc.free(p);
+
+            // Only local paths count. A relative path that resolved
+            // against the terminal pwd is one; so is anything absolute
+            // or home-relative. URLs with a scheme are not, except file://.
+            const target: []const u8 = resolved_path orelse str;
+            if (!isLocalPathLike(target)) return null;
+            return try alloc.dupeZ(u8, target);
+        },
+
+        ._open_osc8 => {
+            const uri = self.osc8URI(link.selection.start()) orelse return null;
+            if (!std.mem.startsWith(u8, uri, "file://")) return null;
+            return try alloc.dupeZ(u8, uri);
+        },
+    }
+}
+
+/// True if the string looks like a local filesystem path rather than a
+/// URL: absolute, home-relative, or a file:// URI.
+fn isLocalPathLike(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (s[0] == '/') return true;
+    if (s[0] == '~') return true;
+    if (std.mem.startsWith(u8, s, "file://")) return true;
+    return false;
 }
 
 fn openUrl(
@@ -5785,6 +5922,46 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }, .unlocked);
         },
 
+        .scroll_to_bottom_remember => {
+            {
+                self.renderer_state.mutex.lock();
+                defer self.renderer_state.mutex.unlock();
+                const t: *terminal.Terminal = self.renderer_state.terminal;
+                const screen = t.screens.active;
+                if (t.screens.active_key == .primary and !screen.viewportIsBottom()) {
+                    if (self.remembered_scroll_pin) |prev| {
+                        screen.pages.untrackPin(prev);
+                        self.remembered_scroll_pin = null;
+                    }
+                    const tl = screen.pages.getTopLeft(.viewport);
+                    self.remembered_scroll_pin = screen.pages.trackPin(tl) catch null;
+                    self.remembered_scroll_y = self.mouse.pending_scroll_y;
+                }
+                self.mouse.pending_scroll_y = 0;
+                self.renderer_state.mouse.pending_scroll_y = 0;
+                t.scrollViewport(.bottom);
+            }
+            try self.queueRender();
+        },
+
+        .scroll_to_remembered => {
+            {
+                self.renderer_state.mutex.lock();
+                defer self.renderer_state.mutex.unlock();
+                const t: *terminal.Terminal = self.renderer_state.terminal;
+                const pin = self.remembered_scroll_pin orelse return false;
+                if (t.screens.active_key != .primary) return false;
+                const screen = t.screens.active;
+                const target = pin.*;
+                screen.pages.untrackPin(pin);
+                self.remembered_scroll_pin = null;
+                screen.scroll(.{ .pin = target });
+                self.mouse.pending_scroll_y = self.remembered_scroll_y;
+                self.renderer_state.mouse.pending_scroll_y = self.remembered_scroll_y;
+            }
+            try self.queueRender();
+        },
+
         .scroll_to_row => |n| {
             {
                 self.renderer_state.mutex.lock();
@@ -6039,6 +6216,24 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .compose_bypass_once => return try self.rt_app.performAction(
             .{ .surface = self },
             .compose_bypass_once,
+            {},
+        ),
+
+        .toggle_compose_scroll_on_open => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .toggle_compose_scroll_on_open,
+            {},
+        ),
+
+        .start_compose_voice => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .start_compose_voice,
+            {},
+        ),
+
+        .resume_claude_sessions => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .resume_claude_sessions,
             {},
         ),
 

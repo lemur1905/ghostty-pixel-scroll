@@ -590,6 +590,15 @@ extension Ghostty {
             case GHOSTTY_ACTION_COMPOSE_BYPASS_ONCE:
                 composeBypassOnce(app, target: target)
 
+            case GHOSTTY_ACTION_TOGGLE_COMPOSE_SCROLL_ON_OPEN:
+                toggleComposeScrollOnOpen(app, target: target)
+
+            case GHOSTTY_ACTION_START_COMPOSE_VOICE:
+                return startComposeVoice(app, target: target)
+
+            case GHOSTTY_ACTION_RESUME_CLAUDE_SESSIONS:
+                return MainActor.assumeIsolated { ClaudeSessionRestore.resumeAll() }
+
             case GHOSTTY_ACTION_TOGGLE_MAXIMIZE:
                 toggleMaximize(app, target: target)
 
@@ -739,6 +748,15 @@ extension Ghostty {
             case .html:
                 // The extension will be HTML and we do the right thing automatically.
                 break
+
+            case .reveal:
+                // Show the file in Finder: opens the parent folder with the
+                // file selected. Only meaningful for local paths; anything
+                // else falls through to the generic opener.
+                if url.isFileURL {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    return true
+                }
 
             case .unknown:
                 break
@@ -1033,6 +1051,39 @@ extension Ghostty {
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 NotificationCenter.default.post(
                     name: .ghosttyComposeAutoPopupDidToggle,
+                    object: surfaceView
+                )
+
+            default:
+                assertionFailure()
+            }
+        }
+
+        /// start_compose_voice reached the core binding (ComposeVoiceTap
+        /// normally matches the key first). False when the tab can't take
+        /// voice, so a performable binding lets the key through.
+        private static func startComposeVoice(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s) -> Bool {
+            guard target.tag == GHOSTTY_TARGET_SURFACE,
+                  let surface = target.target.surface,
+                  let surfaceView = self.surfaceView(from: surface) else { return false }
+            return MainActor.assumeIsolated { surfaceView.composeVoiceTap.startFromKey() }
+        }
+
+        private static func toggleComposeScrollOnOpen(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s) {
+            switch target.tag {
+            case GHOSTTY_TARGET_APP:
+                Ghostty.logger.warning("toggle compose scroll on open does nothing with an app target")
+                return
+
+            case GHOSTTY_TARGET_SURFACE:
+                guard let surface = target.target.surface else { return }
+                guard let surfaceView = self.surfaceView(from: surface) else { return }
+                NotificationCenter.default.post(
+                    name: .ghosttyComposeScrollOnOpenDidToggle,
                     object: surfaceView
                 )
 

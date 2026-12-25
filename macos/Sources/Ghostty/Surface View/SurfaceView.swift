@@ -730,6 +730,14 @@ extension Ghostty {
                     return try initialInput.withCString { cInput in
                         config.initial_input = cInput
 
+                        // Fork: tell the terminal's programs which surface they're
+                        // in, so claude-focus can offer the compose box a direct
+                        // socket for this terminal (ComposeFocusLink).
+                        var environmentVariables = environmentVariables
+                        #if os(macOS)
+                        environmentVariables["GHOSTTY_SURFACE_ID"] = view.id.uuidString
+                        #endif
+
                         // Convert dictionary to arrays for easier processing
                         let keys = Array(environmentVariables.keys)
                         let values = Array(environmentVariables.values)

@@ -62,6 +62,17 @@ extension Ghostty {
             }
         }
 
+        /// Runs body with key input not scrolling the viewport to the
+        /// bottom when hold is true, so keys the app sends on your behalf
+        /// leave the terminal where you scrolled it.
+        @MainActor
+        func holdingViewport(_ hold: Bool, _ body: () -> Void) {
+            guard hold else { return body() }
+            ghostty_surface_set_hold_viewport_on_keys(surface, true)
+            defer { ghostty_surface_set_hold_viewport_on_keys(surface, false) }
+            body()
+        }
+
         /// Check if a key event matches a keybinding.
         ///
         /// This checks whether the given key event would trigger a keybinding in the terminal.

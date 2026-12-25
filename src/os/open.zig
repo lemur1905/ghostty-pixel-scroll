@@ -23,7 +23,11 @@ pub fn open(
 ) !void {
     var exe: std.process.Child = switch (builtin.os.tag) {
         .linux, .freebsd => .init(
-            &.{ "xdg-open", url },
+            switch (kind) {
+                // No portable "reveal" on Linux; open the parent folder.
+                .reveal => &.{ "xdg-open", std.fs.path.dirname(url) orelse url },
+                else => &.{ "xdg-open", url },
+            },
             alloc,
         ),
 
@@ -35,6 +39,7 @@ pub fn open(
         .macos => .init(
             switch (kind) {
                 .text => &.{ "open", "-t", url },
+                .reveal => &.{ "open", "-R", url },
                 .html, .unknown => &.{ "open", url },
             },
             alloc,

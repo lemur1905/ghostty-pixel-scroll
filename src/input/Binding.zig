@@ -419,6 +419,15 @@ pub const Action = union(enum) {
     /// Scroll to the bottom of the screen.
     scroll_to_bottom,
 
+    /// Remember where the viewport is, then scroll to the bottom.
+    /// `scroll_to_remembered` goes back there. If already at the bottom,
+    /// keeps the earlier remembered spot. Primary screen only (fork).
+    scroll_to_bottom_remember,
+
+    /// Scroll back to the spot `scroll_to_bottom_remember` saved, once.
+    /// Does nothing if there's none (fork).
+    scroll_to_remembered,
+
     /// Scroll to the selected text.
     scroll_to_selection,
 
@@ -772,6 +781,28 @@ pub const Action = union(enum) {
     /// into the terminal. Auto-popup resumes after the next Enter in the
     /// terminal. macOS only. (Fork addition.)
     compose_bypass_once,
+
+    /// Toggle whether opening the compose box scrolls the terminal to the
+    /// bottom, on the focused surface. On by default; turn it off to keep
+    /// reading scrollback while writing. Sending still scrolls to the
+    /// bottom. macOS only. (Fork addition.)
+    toggle_compose_scroll_on_open,
+
+    /// Start Claude Code voice dictation in the compose box, opening it
+    /// if needed, in a Claude Code tab whose voice mode is hold
+    /// (`/voice hold`) with `compose-voice-tap` on. A Space tap stops it
+    /// and leaves the transcript in the box. Elsewhere it does nothing.
+    /// Bind it without `performable:` (the compose box looks the key up
+    /// by action, and performable bindings can't be looked up).
+    /// Default: alt+space. macOS only. (Fork addition.)
+    start_compose_voice,
+
+    /// Press Enter in every terminal that macOS window restoration
+    /// brought back with a `claudel --resume <id>` command typed at its
+    /// prompt (needs a session hook that is not in this repo), resuming all of
+    /// those Claude Code sessions at once. Terminals where you've typed
+    /// since the restore are skipped. macOS only. (Fork addition.)
+    resume_claude_sessions,
 
     /// Toggle the quick terminal.
     ///
@@ -1356,6 +1387,8 @@ pub const Action = union(enum) {
             .select_all,
             .scroll_to_top,
             .scroll_to_bottom,
+            .scroll_to_bottom_remember,
+            .scroll_to_remembered,
             .scroll_to_selection,
             .scroll_to_row,
             .scroll_page_up,
@@ -1380,6 +1413,9 @@ pub const Action = union(enum) {
             .toggle_compose,
             .toggle_compose_auto_popup,
             .compose_bypass_once,
+            .toggle_compose_scroll_on_open,
+            .start_compose_voice,
+            .resume_claude_sessions,
             .toggle_background_opacity,
             .show_on_screen_keyboard,
             .reset_window_size,

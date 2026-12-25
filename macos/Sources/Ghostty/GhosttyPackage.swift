@@ -368,6 +368,7 @@ extension Notification.Name {
     static let ghosttyComposeAutoPopup = Notification.Name("com.mitchellh.ghostty.composeAutoPopup")
     static let ghosttyComposeAutoPopupDidToggle = Notification.Name("com.mitchellh.ghostty.composeAutoPopupDidToggle")
     static let ghosttyComposeBypassOnce = Notification.Name("com.mitchellh.ghostty.composeBypassOnce")
+    static let ghosttyComposeScrollOnOpenDidToggle = Notification.Name("com.mitchellh.ghostty.composeScrollOnOpenDidToggle")
 
     /// Toggle maximize of current window
     static let ghosttyMaximizeDidToggle = Notification.Name("com.mitchellh.ghostty.maximizeDidToggle")

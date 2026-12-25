@@ -126,6 +126,17 @@ pub const Action = union(Key) {
     /// One-shot bypass of compose auto-popup (macOS only; fork addition).
     compose_bypass_once,
 
+    /// Toggle compose box scroll-to-bottom on open (macOS only; fork addition).
+    toggle_compose_scroll_on_open,
+
+    /// Open the compose box and start Claude Code voice dictation in it
+    /// (macOS only; fork addition).
+    start_compose_voice,
+
+    /// Resume every Claude Code session that window restoration prefilled
+    /// (macOS only; fork addition).
+    resume_claude_sessions,
+
     /// Toggle the visibility of all Ghostty terminal windows.
     toggle_visibility,
 
@@ -369,6 +380,9 @@ pub const Action = union(Key) {
         toggle_compose,
         toggle_compose_auto_popup,
         compose_bypass_once,
+        toggle_compose_scroll_on_open,
+        start_compose_voice,
+        resume_claude_sessions,
         toggle_visibility,
         toggle_background_opacity,
         move_tab,
@@ -915,6 +929,11 @@ pub const OpenUrl = struct {
 
         /// The URL is known to contain HTML content.
         html,
+
+        /// The URL is a local filesystem path and the user wants to see
+        /// it in the file manager rather than open it: reveal it in its
+        /// parent folder (Finder's "Reveal in Finder", `open -R`).
+        reveal,
 
         test "ghostty.h OpenUrl.Kind" {
             try lib.checkGhosttyHEnum(Kind, "GHOSTTY_ACTION_OPEN_URL_KIND_");

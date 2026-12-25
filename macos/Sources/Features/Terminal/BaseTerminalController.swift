@@ -191,6 +191,11 @@ class BaseTerminalController: NSWindowController,
             object: nil)
         center.addObserver(
             self,
+            selector: #selector(ghosttyComposeScrollOnOpenDidToggle(_:)),
+            name: .ghosttyComposeScrollOnOpenDidToggle,
+            object: nil)
+        center.addObserver(
+            self,
             selector: #selector(ghosttyMaximizeDidToggle(_:)),
             name: .ghosttyMaximizeDidToggle,
             object: nil)
@@ -611,6 +616,12 @@ class BaseTerminalController: NSWindowController,
         toggleComposeAutoPopup(nil)
     }
 
+    @objc private func ghosttyComposeScrollOnOpenDidToggle(_ notification: Notification) {
+        guard let surfaceView = notification.object as? Ghostty.SurfaceView else { return }
+        guard surfaceTree.contains(surfaceView) else { return }
+        toggleComposeScrollOnOpen(nil)
+    }
+
     @objc private func ghosttyComposeBypassOnce(_ notification: Notification) {
         guard let surfaceView = notification.object as? Ghostty.SurfaceView else { return }
         guard surfaceTree.contains(surfaceView) else { return }
@@ -623,10 +634,19 @@ class BaseTerminalController: NSWindowController,
         guard !composeBoxIsShowing else { return }
         let draft = ComposeDraftStore.shared.draft(for: surfaceView)
         if let seed = notification.userInfo?[Notification.Name.ghosttyComposeSeedKey] as? String {
-            draft.text += ComposeDraftStore.collapsedToken(for: seed, surface: surfaceView) ?? seed
+            let inserted = notification.userInfo?[Notification.Name.ghosttyComposeSeedIsPasteKey] as? Bool == true
+                ? ComposeDraftStore.insertPaste(seed, surface: surfaceView)
+                : seed
+            draft.text += inserted
+            draft.pendingSeed = inserted
         }
-        if let image = notification.userInfo?[Notification.Name.ghosttyComposeSeedImageKey] as? NSImage {
-            draft.images.append(image)
+        if let seeds = notification.userInfo?[
+            Notification.Name.ghosttyComposeSeedAttachmentsKey] as? [ComposeAttachment] {
+            draft.attachments.append(contentsOf: seeds)
+            ComposeUIState.state(for: surfaceView).pendingUndoAttachments = seeds
+        }
+        if notification.userInfo?[Notification.Name.ghosttyComposeStartVoiceKey] as? Bool == true {
+            ComposeUIState.state(for: surfaceView).pendingVoiceStart = true
         }
         composeBoxIsShowing = true
     }
@@ -1468,6 +1488,14 @@ class BaseTerminalController: NSWindowController,
             for: surfaceView)
     }
 
+    /// toggle_compose_scroll_on_open: whether opening the compose box on
+    /// this surface scrolls the terminal to the bottom. Reached via the menu
+    /// item so its key equivalent works while the box has focus.
+    @IBAction func toggleComposeScrollOnOpen(_ sender: Any?) {
+        guard let surfaceView = focusedSurface else { return }
+        ComposeUIState.state(for: surfaceView).holdScrollOnOpen.toggle()
+    }
+
     /// One-shot auto-popup bypass (compose_bypass_once): close the compose
     /// box if it's open (draft survives), then let typing reach the terminal
     /// directly until the next Enter re-arms auto-popup. Pressing the
@@ -1555,6 +1583,14 @@ extension BaseTerminalController: NSMenuItemValidation {
                 item.state = ComposeAutoPopupStore.shared.isBypassed(for: surfaceView) ? .on : .off
             }
             return true
+
+        case #selector(toggleComposeScrollOnOpen):
+            guard ghostty.config.composeEnabled else { return false }
+            if let surfaceView = focusedSurface {
+                item.state = ComposeUIState.state(for: surfaceView).holdScrollOnOpen ? .off : .on
+                return true
+            }
+            return false
 
         case #selector(toggleComposeAutoPopup):
             guard ghostty.config.composeEnabled else { return false }

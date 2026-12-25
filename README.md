@@ -1,68 +1,108 @@
-# Ghostty: smooth pixel scrolling (personal fork)
+# Ghostty fork: smooth scrolling and a compose box for Claude Code
 
-A personal fork of [Ghostty](https://ghostty.org) that adds **continuous,
-sub-cell trackpad scrolling** on macOS. Mainline Ghostty scrolls the scrollback
-one whole row at a time. This fork keeps the fractional part of each trackpad
-delta, so the scrollback glides between lines the way native macOS apps do and
-comes to rest between rows wherever you stop, with no snap back to a row
-boundary.
+A personal fork of the [Ghostty](https://ghostty.org) terminal for macOS, built
+for long [Claude Code](https://claude.com/claude-code) sessions. It adds:
 
-It also adds **Option-click to move the cursor** in the prompt, with no shell
-integration required, makes **⌘-click open URLs that are hard-wrapped
-across lines** by programs such as tmux and Claude Code, and adds a
-**claude.ai-style compose box** for writing prompts to
-[Claude Code](https://claude.com/claude-code) natively.
+- **Smooth pixel scrolling.** The scrollback glides between lines the way
+  native macOS apps do, instead of jumping a whole row at a time.
+- **Mouse cursor control.** Option-click moves the cursor in the prompt, with no
+  shell integration required.
+- **Better file and URL links.** Links that wrap across lines still open, and
+  file paths can be dragged out of the terminal, copied, or revealed in Finder.
+- **A compose box.** A native text panel for writing Claude Code prompts, with
+  real text editing, attachments, and voice dictation.
 
 Built on Ghostty **v1.3.1**. This is an unofficial personal fork and is not
-affiliated with the Ghostty project.
+affiliated with the Ghostty project. There are no prebuilt downloads; see
+[Building](#building-macos-apple-silicon).
 
 > **The fork lives on the [`pixel-scroll`](../../tree/pixel-scroll) branch.**
 > The [**full diff against v1.3.1**](../../compare/v1.3.1...pixel-scroll) shows
-> everything it changes, about 2,500 lines across 33 files.
+> everything it changes, about 7,700 lines across 49 files.
 
-## What it does
+## Scrolling and cursor
 
-- Trackpad scrolling moves the viewport by sub-cell amounts and rests between
-  lines instead of jumping row to row.
+- Trackpad scrolling moves the viewport by sub-cell amounts and rests wherever
+  you stop, with no snap back to a row boundary.
 - Partial rows render at the top and bottom of the viewport while the view is
-  parked between lines, so there is no blank sliver or missing line at the
-  window edge.
-- Mouse hit-testing accounts for the sub-cell offset, so clicks and text
-  selections land on the row you actually see.
-- Pixel scrolling turns itself off where line-stepping is the correct behavior.
-  Mouse-reporting and alternate-screen apps (vim, less, htop, an editor running
-  in Claude Code), and the top and bottom of the scrollback, are unaffected.
-- Option-click positions the cursor in the prompt, with no shell integration
-  required.
-- ⌘-click opens URLs that span hard-wrapped lines. Programs that wrap their
-  own output (tmux, TUIs like Claude Code) emit a real newline mid-URL, which
-  stock Ghostty treats as the end of the line. Link matching joins neighboring
-  full-width rows, so the whole URL highlights and opens.
+  parked between lines, so there is no blank sliver at the window edge.
+- Clicks and text selections account for the offset and land on the row you
+  actually see.
+- Pixel scrolling turns itself off where line-stepping is correct: in
+  mouse-reporting and alternate-screen apps (vim, less, htop), and at the top
+  and bottom of the scrollback.
+- You can type at a shell prompt while scrolled up and jump down only on Enter
+  (`scroll-to-bottom = no-keystroke,enter`). A pair of bindable actions jumps to
+  the bottom and back to where you were reading.
+- Option-click works by sending arrow keys, so it works in most line editors,
+  including Claude Code's prompt.
+- The mouse pointer over text is an orange I-beam that is easier to find, and it
+  hides after three idle seconds.
 
-## Compose box (for Claude Code)
+## Links
 
-A native prompt panel docked to the bottom of the terminal (⌘+;), styled
-after claude.ai, for writing Claude Code prompts with real macOS text
-editing — mouse selection, multi-line editing, per-tab drafts that
-survive closing the panel. Text is delivered to the terminal as one
-bracketed paste; Enter submits, ⌘/⇧/⌃+Enter insert newlines (all
-rebindable via `compose-*` config options).
+Hold ⌘ over a URL or a local file path:
 
-- **Auto-popup**: plain typing or pasting in a Claude Code tab (detected
-  by title heuristic) opens the box seeded with what you typed.
-  Toggleable per tab (⌘⇧+;), with a one-shot bypass (⌘⇧+I) for typing a
-  single command straight into the terminal.
-- **Slash commands stay native**: typing `/` hands off to Claude Code's
-  own slash-command menu in the terminal, and the box stays out of the
-  way until the command is sent, cancelled, or deleted — including the
-  single-key answers to dialogs like `/model`.
-- **Images**: pasted images attach as thumbnails, delivered on send the
-  way Claude Code ingests them (clipboard + Ctrl+V). Thumbnails behave
-  like claude.ai's: hover shows a remove button, click opens a
-  full-size preview overlay.
-- **Large pastes collapse** to `[Pasted text #N +K lines]` placeholders,
-  expanded back at send time, mirroring Claude Code's own behavior.
-- Master switch: `compose-enabled` config option.
+| Action | Result |
+|---|---|
+| ⌘-click | Open it |
+| ⌘-drag a path | Drag the file itself into Finder, Mail, or an upload field |
+| ⌘-right-click a path | Reveal it in Finder |
+| Right-click a path, then **Copy File** | Copy the file itself to the clipboard |
+
+Programs that wrap their own output, such as tmux and Claude Code, emit a real
+newline in the middle of a long URL or path, which stock Ghostty treats as the
+end of the link. This fork joins those rows, so the whole link highlights and
+opens. Relative directory paths such as `notes/drafts/` are also clickable.
+
+## Compose box
+
+A prompt panel docked to the bottom of the terminal, styled after claude.ai.
+Enter sends; ⌘, ⇧, or ⌃ with Enter inserts a newline. Closing the panel keeps the
+draft, and each terminal has its own.
+
+- **Opens when you type.** Typing or pasting in a Claude Code tab opens the box
+  with that text in it. Anything already typed at Claude Code's prompt moves into
+  the draft.
+- **Attachments.** Paste or drop images to attach them as thumbnails, with a
+  full-size preview on click. Any other file or folder becomes a card and is sent
+  as a path.
+- **Voice dictation.** ⌥Space starts Claude Code's voice mode in the box and Space
+  stops it. The transcript stays in the draft for editing instead of being
+  submitted. This needs Claude Code's hold mode (`/voice hold`).
+- **Slash commands stay native.** Typing `/` first hands off to Claude Code's own
+  menu in the terminal.
+- **Dialog guard.** The box refuses to send while it detects a Claude Code
+  permission prompt or other dialog, so a message can't accidentally answer it.
+- **Large pastes collapse** to a `[Pasted text #N +K lines]` placeholder and
+  expand again on send.
+
+OpenAI's Codex CLI is also supported, except for voice.
+
+The box finds Claude Code by its tab title and reads its prompt from the screen,
+so a Claude Code update that changes its interface can break parts of this until
+the fork catches up.
+
+### Setup
+
+The compose box is in the **View** menu. Its shortcuts are not bound by default;
+add them to `~/.config/ghostty/config`:
+
+```
+keybind = cmd+;=toggle_compose
+keybind = cmd+shift+;=toggle_compose_auto_popup
+keybind = cmd+shift+i=compose_bypass_once
+
+# Optional: jump to the bottom and back
+keybind = cmd+down=scroll_to_bottom_remember
+keybind = cmd+up=scroll_to_remembered
+```
+
+`toggle_compose_auto_popup` turns opening-on-type on or off for the current
+terminal, and `compose_bypass_once` lets one command go straight to the terminal.
+Set `compose-enabled = false` to turn the whole feature off. The other `compose-*`
+options (keys, font, size, paste handling) are documented in
+[`src/config/Config.zig`](src/config/Config.zig).
 
 ## How the scrolling works
 
@@ -85,8 +125,7 @@ keeps that remainder as a viewport offset and threads it through the renderer:
 - `posToViewport` subtracts the applied offset so selection math matches what's
   on screen.
 
-The full design notes and per-file map live in
-[`REBASING.md`](REBASING.md).
+The per-file map lives in [`REBASING.md`](REBASING.md).
 
 ## Building (macOS, Apple Silicon)
 
@@ -130,18 +169,18 @@ change, clear the caches first: `rm -rf .zig-cache ~/.cache/zig macos/build`.
 
 ## Rebasing onto a newer Ghostty release
 
-The patch is a short, rebase-friendly series of commits. To carry it onto a new
-release:
+The fork is kept as a series of commits on top of a release tag. To carry it onto
+a new release:
 
 ```sh
 git fetch origin --tags
 git rebase vX.Y.Z pixel-scroll
 ```
 
-[`REBASING.md`](REBASING.md) lists every file the patch touches and what it does
-there, so conflicts can be re-applied by intent. If upstream lands native smooth
-scrolling ([discussion #3206](https://github.com/ghostty-org/ghostty/discussions/3206)),
-this fork can be dropped entirely.
+[`REBASING.md`](REBASING.md) maps the scrolling and link changes file by file, so
+conflicts can be re-applied by intent. If upstream lands native smooth scrolling
+([discussion #3206](https://github.com/ghostty-org/ghostty/discussions/3206)), that
+part of the fork can be dropped.
 
 ## Credits
 

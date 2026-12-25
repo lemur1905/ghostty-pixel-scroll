@@ -1,12 +1,10 @@
 # Rebasing the pixel-scroll patch onto future Ghostty releases
 
-This fork is a short series of commits on the `pixel-scroll` branch, applied on
-top of the `v1.3.1` tag: smooth sub-cell scrolling, Option-click cursor movement
-(`src/Surface.zig` only: `maybeAltClickMoveCursor` + its hook in
-`mouseButtonCallback`), no snap-on-settle, edge-row rendering (partial lines
-at both viewport edges while resting between lines), hard-wrapped link
-matching (⌘-click opens URLs split across rows by tmux/TUI-side wrapping),
-and dotless relative directory links (⌘-click on paths like `notes/wrapups/`).
+This fork is a series of commits on the `pixel-scroll` branch, applied on top of
+the `v1.3.1` tag. This file maps the scrolling, Option-click, and link changes.
+The compose box is mostly self-contained in `macos/Sources/Features/Compose/`,
+with hooks in `SurfaceView_AppKit.swift`, `src/Surface.zig`,
+`src/apprt/embedded.zig`, `src/config/Config.zig`, and `src/input/Binding.zig`.
 
 ## Steps
 
@@ -35,7 +33,7 @@ rather than the exact lines. The patch touches these areas:
 
 Upstream tracking: the feature request is
 https://github.com/ghostty-org/ghostty/discussions/3206. If upstream lands
-native smooth scrolling, drop this patch entirely.
+native smooth scrolling, drop the scrolling changes.
 
 ## Build
 

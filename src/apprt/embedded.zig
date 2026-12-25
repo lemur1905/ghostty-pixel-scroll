@@ -1617,7 +1617,7 @@ pub const CAPI = struct {
         const core_sel = core_surface.io.terminal.screens.active.selection orelse return false;
 
         // Read the text from the selection.
-        return readTextLocked(surface, core_sel, result);
+        return readTextLocked(surface, core_sel, result, .plain);
     }
 
     /// Read some arbitrary text from the surface.
@@ -1637,13 +1637,35 @@ pub const CAPI = struct {
             surface.core_surface.renderer_state.terminal.screens.active,
         ) orelse return false;
 
-        return readTextLocked(surface, core_sel, result);
+        return readTextLocked(surface, core_sel, result, .plain);
+    }
+
+    /// Same as ghostty_surface_read_text, but the returned text interleaves
+    /// VT (SGR) sequences so the caller can see how each run was styled.
+    ///
+    /// The compose box uses this to recognize Claude Code's dim suggestion
+    /// text — which is drawn into the input row but was never typed — and
+    /// drop it instead of adopting it.
+    export fn ghostty_surface_read_text_styled(
+        surface: *Surface,
+        sel: Selection,
+        result: *Text,
+    ) bool {
+        surface.core_surface.renderer_state.mutex.lock();
+        defer surface.core_surface.renderer_state.mutex.unlock();
+
+        const core_sel = sel.core(
+            surface.core_surface.renderer_state.terminal.screens.active,
+        ) orelse return false;
+
+        return readTextLocked(surface, core_sel, result, .vt);
     }
 
     fn readTextLocked(
         surface: *Surface,
         core_sel: terminal.Selection,
         result: *Text,
+        emit: terminal.Format,
     ) bool {
         const core_surface = &surface.core_surface;
 
@@ -1651,6 +1673,7 @@ pub const CAPI = struct {
         const text = core_surface.dumpTextLocked(
             global.alloc,
             core_sel,
+            emit,
         ) catch |err| {
             log.warn("error reading text err={}", .{err});
             return false;
@@ -1672,6 +1695,41 @@ pub const CAPI = struct {
             .text_len = text.text.len,
         };
 
+        return true;
+    }
+
+    /// If the mouse is over a link that is a local file path (and, when
+    /// require_mods is set, the link modifier — Cmd on macOS — is held), write that path into result and
+    /// return true. The path is absolute, `~`-relative, or a file:// URI;
+    /// relative paths are resolved against the terminal pwd. Only `text`
+    /// and `text_len` are set. Free with ghostty_surface_free_text.
+    ///
+    /// The macOS app uses this to start a file drag on Cmd+drag of a path
+    /// (require_mods) and for the right-click menu's Copy File (not).
+    export fn ghostty_surface_link_path(
+        surface: *Surface,
+        require_mods: bool,
+        result: *Text,
+    ) bool {
+        const core_surface = &surface.core_surface;
+        const pos = surface.getCursorPos() catch return false;
+
+        core_surface.renderer_state.mutex.lock();
+        defer core_surface.renderer_state.mutex.unlock();
+
+        const path = core_surface.localPathLinkAtPos(global.alloc, pos, require_mods) catch |err| {
+            log.warn("error reading link path err={}", .{err});
+            return false;
+        } orelse return false;
+
+        result.* = .{
+            .tl_px_x = -1,
+            .tl_px_y = -1,
+            .offset_start = 0,
+            .offset_len = 0,
+            .text = path.ptr,
+            .text_len = path.len,
+        };
         return true;
     }
 
@@ -1754,6 +1812,25 @@ pub const CAPI = struct {
                 surface.app.keyboardLayout().detectOptionAsAlt(),
         );
         return @intCast(@as(input.Mods.Backing, @bitCast(result)));
+    }
+
+    /// While hold is true, key events sent to this surface don't scroll
+    /// the viewport to the bottom (see Surface.hold_viewport_on_keys).
+    export fn ghostty_surface_set_hold_viewport_on_keys(
+        surface: *Surface,
+        hold: bool,
+    ) void {
+        surface.core_surface.hold_viewport_on_keys = hold;
+    }
+
+    /// While on, key events sent to this surface scroll the viewport to
+    /// the bottom even with scroll-to-bottom = no-keystroke (see
+    /// Surface.scroll_viewport_on_keys).
+    export fn ghostty_surface_set_scroll_viewport_on_keys(
+        surface: *Surface,
+        on: bool,
+    ) void {
+        surface.core_surface.scroll_viewport_on_keys = on;
     }
 
     /// Send this for raw keypresses (i.e. the keyDown event on macOS).
@@ -2200,7 +2277,7 @@ pub const CAPI = struct {
             };
 
             // Read the selection
-            return readTextLocked(ptr, sel, result);
+            return readTextLocked(ptr, sel, result, .plain);
         }
 
         export fn ghostty_inspector_metal_init(ptr: *Inspector, device: objc.c.id) bool {
